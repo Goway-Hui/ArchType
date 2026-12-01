@@ -312,6 +312,7 @@ pub fn beam_search(
             config,
             false,
             false,
+            false,
         );
 
         for state in states {
@@ -446,6 +447,7 @@ pub fn first_words(
         config,
         RARE,
         true,
+        true,
     )
     .into_iter()
     .filter(|s| s.word.known && s.word.end < n)
@@ -511,6 +513,7 @@ pub fn all_first_words(
         config,
         RARE,
         true,
+        false,
     )
     .into_iter()
     .filter(|s| s.word.known)
@@ -545,6 +548,7 @@ fn collect_spans(
     config: &BeamConfig,
     rare: bool,
     typo_quota: bool,
+    skip_completion: bool,
 ) -> Vec<Span> {
     let mut found = Found {
         total_freq: lexicon.total_freq(),
@@ -563,6 +567,7 @@ fn collect_spans(
         &mut found,
         config,
         rare,
+        skip_completion,
     );
 
     // 同一个结束位置内按「词典代价 + 纠错代价」排序截断。
@@ -695,8 +700,12 @@ fn collect_dfs(
     out: &mut Found,
     config: &BeamConfig,
     rare: bool,
+    skip_completion: bool,
 ) {
     for edge in graph.edges_from(pos) {
+        if skip_completion && edge.completion > 0 {
+            continue;
+        }
         let edge_typos = typos + usize::from(edge.typo);
         let edge_swaps = swaps + usize::from(edge.typo && edge.swap);
         if edge_typos > config.max_typos_per_word {
@@ -764,6 +773,7 @@ fn collect_dfs(
                 out,
                 config,
                 rare,
+                skip_completion,
             );
         }
         keys.truncate(before);

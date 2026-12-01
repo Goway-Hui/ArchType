@@ -23,6 +23,61 @@ use crate::learn;
 use crate::{is_raw_candidate, Candidate, CandidateWord};
 use crate::{EXACT_LONG_MIN_FREQ, EXACT_LONG_SYLLABLES, EXACT_PROTECT_MIN_FREQ};
 
+/// 候选的显式分层（按匹配精确度由强到弱排列，顺序即语义优先级）。
+///
+/// 束搜索和后处理原本在多处重复拼装 `typo_count == 0 && prefix_completion == 0 && !fuzzy && ...`
+/// 的隐式判据；显式分层后，每个候选的归属一目了然，各稳定化步骤与候选筛选都以同一口径判断。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CandidateTier {
+    /// 精确命中：照着打的完整读法（无纠错、无前缀补全、非简拼、非模糊音兜底，且全部词在词库内）。
+    Exact,
+    /// 前缀补全：照着打的未完音节向下补全（无纠错、非简拼、非模糊音兜底，且全部词在词库内）。
+    Completion,
+    /// 简拼候选：全简拼扩展。
+    Jianpin,
+    /// 模糊音兜底：关闭模糊音时按模糊音给出的常用词兜底（非纠错）。
+    FuzzyFallback,
+    /// 纠错候选：相邻键、换位、多按或漏按纠错得到的候选。
+    Typo,
+    /// 兜底 / 原串：英文原串或包含未登录词的候选。
+    Fallback,
+}
+
+impl CandidateTier {
+    /// 照着打的读法（精确命中或前缀补全；不含简拼、模糊音兜底、纠错或未登录兜底）。
+    pub const fn is_typed(self) -> bool {
+        matches!(self, Self::Exact | Self::Completion)
+    }
+
+    /// 放宽匹配层（模糊音兜底或纠错）。
+    pub const fn is_relaxed(self) -> bool {
+        matches!(self, Self::FuzzyFallback | Self::Typo)
+    }
+}
+
+/// 判定单个候选所属的显式分层。
+pub fn candidate_tier(c: &Candidate) -> CandidateTier {
+    if is_raw_candidate(c) || c.words.is_empty() {
+        return CandidateTier::Fallback;
+    }
+    if c.features.typo_count > 0.0 {
+        return CandidateTier::Typo;
+    }
+    if c.features.fuzzy {
+        return CandidateTier::FuzzyFallback;
+    }
+    if c.features.full_jianpin > 0.0 {
+        return CandidateTier::Jianpin;
+    }
+    if !c.words.iter().all(|w| w.known) {
+        return CandidateTier::Fallback;
+    }
+    if c.features.prefix_completion > 0.0 {
+        return CandidateTier::Completion;
+    }
+    CandidateTier::Exact
+}
+
 /// 后处理的一步。`input` 是规范化后的输入（小写、去掉首尾空白），只有
 /// [`pin_single_initial`] 用得到；其余步骤忽略它，签名统一是为了让 [`STEPS`] 成为一条
 /// 可以按顺序遍历的链，而不是散落在调用点的六个函数调用。
@@ -51,7 +106,8 @@ pub(crate) fn stabilize_input(candidates: &mut Vec<Candidate>, input: &str) {
 /// 补全每个字母只罚 1.4 左右，高频字补全以后常常比本音节的字分还高；已经打全的音节，
 /// 用户要的是这个音节的字。多音节输入、没打全的音节不动。
 pub(crate) fn exact_syllable_first(candidates: Vec<Candidate>) -> Vec<Candidate> {
-    let exact = |c: &Candidate| c.features.typo_count == 0.0 && c.features.prefix_completion == 0.0;
+    let exact =
+        |c: &Candidate| c.tier() != CandidateTier::Typo && c.features.prefix_completion == 0.0;
     let one_syllable = candidates
         .iter()
         .any(|c| exact(c) && c.words.len() == 1 && c.words[0].known && !c.pinyin.contains(' '));
@@ -61,8 +117,9 @@ pub(crate) fn exact_syllable_first(candidates: Vec<Candidate>) -> Vec<Candidate>
     let (mut out, rest): (Vec<Candidate>, Vec<Candidate>) = candidates.into_iter().partition(exact);
     lift_split_word(&mut out);
     // 补全的在前、纠错的在后，各自按分数
-    let (completions, typos): (Vec<Candidate>, Vec<Candidate>) =
-        rest.into_iter().partition(|c| c.features.typo_count == 0.0);
+    let (completions, typos): (Vec<Candidate>, Vec<Candidate>) = rest
+        .into_iter()
+        .partition(|c| c.tier() != CandidateTier::Typo);
     // 分数也压到前面的下面，后面按分数合并、排序的地方不会再把它们换上来
     for c in completions.into_iter().chain(typos) {
         let floor = out.last().map_or(0.0, |last| last.score);
@@ -122,10 +179,8 @@ fn protect_exact_input(candidates: &mut Vec<Candidate>, _input: &str) {
     // 补全出来的「结算」就一直压在打全了的「借宿」前面
     let is_exact = |c: &Candidate| {
         c.features.coverage_score >= 1.0
-            && c.features.typo_count == 0.0
             && c.features.prefix_completion == 0.0
-            && !c.features.fuzzy
-            && !c.words.is_empty()
+            && matches!(c.tier(), CandidateTier::Exact | CandidateTier::Jianpin)
             && c.words.iter().all(|w| w.known)
     };
     // 三个音节以上、整个输入正好是词库里的一个词：读音这么长还能对上，同音的词库词平均不到两个，
@@ -189,7 +244,8 @@ fn protect_exact_input(candidates: &mut Vec<Candidate>, _input: &str) {
     let same_head =
         |c: &Candidate| whole_word || (c.words.len() >= 2 && c.text.starts_with(&head_text));
     let yields = |c: &Candidate| {
-        let corrected = c.features.typo_count > 0.0 || c.features.prefix_completion > 0.0;
+        let corrected = matches!(c.tier(), CandidateTier::Completion | CandidateTier::Typo)
+            || c.features.prefix_completion > 0.0;
         // 长的整词前面，几个词拼出来的都让位（启动 | 其、前后 | 断）；短的整词只压过全是单字拼的
         (corrected && same_head(c))
             || (whole_word
@@ -218,16 +274,11 @@ fn protect_exact_input(candidates: &mut Vec<Candidate>, _input: &str) {
         .map(|i| i + 1)
         .unwrap_or(keep.len());
     keep.splice(at..at, ahead);
-    // 分数改成单调递减，后面再按分数重排（繁体转换）顺序也不变
-    for i in 1..keep.len() {
-        if keep[i].score >= keep[i - 1].score {
-            keep[i].score = keep[i - 1].score - 1e-3;
-        }
-    }
+    make_scores_monotonic(&mut keep);
     *candidates = keep;
 }
 
-/// 纠错出来的候选不排在第一个照着打的读法（不纠错、每个词词库里都有、不是简拼、不是模糊音兜底）前面，
+/// 纠错出来的候选不排在第一个照着打的读法（[`CandidateTier::is_typed`]）前面，
 /// 除非它用的音节更少（`jintiam` 的「今天」）。用户的原话：纠错应该是「添加可疑的候选词，而不是替代原候选词」。
 ///
 /// 模糊音兜底的词不在这里管：`penyou` 出「朋友」、`shengme` 出「什么」排第一是回归集定死的。
@@ -238,19 +289,12 @@ fn protect_exact_input(candidates: &mut Vec<Candidate>, _input: &str) {
 /// 不管前面谁动过顺序。只挪第一个照着打的读法前面的。
 pub(crate) fn typos_after_typed(candidates: &mut Vec<Candidate>, _input: &str) {
     let syllables = |c: &Candidate| c.pinyin.split_whitespace().count();
-    let typed = |c: &Candidate| {
-        !is_raw_candidate(c)
-            && c.features.typo_count == 0.0
-            && c.features.full_jianpin == 0.0
-            && !c.features.fuzzy
-            && !c.words.is_empty()
-            && c.words.iter().all(|w| w.known)
-    };
+    let typed = |c: &Candidate| c.tier().is_typed();
     let Some(anchor) = candidates.iter().position(typed) else {
         return;
     };
     let need = syllables(&candidates[anchor]);
-    let yields = |c: &Candidate| c.features.typo_count > 0.0 && syllables(c) >= need;
+    let yields = |c: &Candidate| c.tier() == CandidateTier::Typo && syllables(c) >= need;
     if !candidates[..anchor].iter().any(yields) {
         return;
     }
@@ -271,14 +315,10 @@ pub(crate) fn typos_after_typed(candidates: &mut Vec<Candidate>, _input: &str) {
 
 /// 照着打、打全了、整个输入正好是词库里一个够常用的词（[`EXACT_PROTECT_MIN_FREQ`]）。
 fn is_exact_frequent_word(c: &Candidate) -> bool {
-    c.words.len() == 1
-        && c.words[0].known
+    c.tier() == CandidateTier::Exact
+        && c.words.len() == 1
         && c.words[0].freq >= EXACT_PROTECT_MIN_FREQ
         && c.features.coverage_score >= 1.0
-        && c.features.typo_count == 0.0
-        && c.features.prefix_completion == 0.0
-        && c.features.full_jianpin == 0.0
-        && !c.features.fuzzy
 }
 
 /// 照着打的读法本身就是词库里一个够常用的词时，模糊音兜底的词排在第一个这样的词后面
@@ -290,7 +330,9 @@ pub(crate) fn fuzzy_after_exact_word(candidates: &mut Vec<Candidate>, _input: &s
     let Some(first) = candidates.iter().position(is_exact_frequent_word) else {
         return;
     };
-    let yields = |c: &Candidate| c.features.fuzzy && c.features.history_use_count == 0.0;
+    let yields = |c: &Candidate| {
+        c.tier() == CandidateTier::FuzzyFallback && c.features.history_use_count == 0.0
+    };
     if !candidates[..first].iter().any(yields) {
         return;
     }
@@ -322,8 +364,10 @@ pub(crate) fn completions_after_exact_words(candidates: &mut Vec<Candidate>, _in
     let Some(last) = candidates.iter().rposition(exact_word) else {
         return;
     };
-    let yields =
-        |c: &Candidate| c.features.prefix_completion > 0.0 && c.features.history_use_count == 0.0;
+    let yields = |c: &Candidate| {
+        (c.tier() == CandidateTier::Completion || c.features.prefix_completion > 0.0)
+            && c.features.history_use_count == 0.0
+    };
     if !candidates[..last].iter().any(yields) {
         return;
     }
@@ -510,9 +554,11 @@ fn strongly_picked(picked: &Candidate, first: &Candidate) -> bool {
 /// [`learn::MIN_PICK_HEAT`]（误选一次、过了一个月就不算）。
 fn is_picked(c: &Candidate) -> bool {
     f64::from(c.features.history_use_count) >= learn::MIN_PICK_HEAT
-        && c.features.typo_count == 0.0
+        && matches!(
+            c.tier(),
+            CandidateTier::Exact | CandidateTier::FuzzyFallback
+        )
         && c.features.prefix_completion == 0.0
-        && c.features.full_jianpin == 0.0
 }
 
 /// 分数改成单调递减，后面再按分数重排（繁体转换）顺序也不变。
@@ -669,5 +715,42 @@ mod tests {
         stabilize_input(&mut b, "xiang?");
         assert_eq!(texts(&a), texts(&b));
         assert_eq!(a.len(), b.len());
+    }
+
+    #[test]
+    fn candidate_tier_classifies_all_tiers_in_priority_order() {
+        let exact_cand = exact("中国", "zhong guo", 10.0);
+        assert_eq!(exact_cand.tier(), CandidateTier::Exact);
+        assert!(exact_cand.tier().is_typed());
+        assert!(!exact_cand.tier().is_relaxed());
+
+        let comp_cand = completion("想要", "xiang yao", 9.0);
+        assert_eq!(comp_cand.tier(), CandidateTier::Completion);
+        assert!(comp_cand.tier().is_typed());
+
+        let mut jp = cand("中国", "zhong guo", 8.0, 9000.0);
+        jp.features.full_jianpin = 1.0;
+        assert_eq!(jp.tier(), CandidateTier::Jianpin);
+        assert!(!jp.tier().is_typed());
+
+        let mut fuzzy = cand("朋友", "peng you", 7.0, 9000.0);
+        fuzzy.features.fuzzy = true;
+        assert_eq!(fuzzy.tier(), CandidateTier::FuzzyFallback);
+        assert!(fuzzy.tier().is_relaxed());
+
+        let mut typo = cand("重点", "zhong dian", 6.0, 9000.0);
+        typo.features.typo_count = 1.0;
+        assert_eq!(typo.tier(), CandidateTier::Typo);
+        assert!(typo.tier().is_relaxed());
+
+        let mut raw = cand("hello", "hello", 5.0, 0.0);
+        raw.words[0].known = false;
+        assert_eq!(raw.tier(), CandidateTier::Fallback);
+
+        assert!(CandidateTier::Exact < CandidateTier::Completion);
+        assert!(CandidateTier::Completion < CandidateTier::Jianpin);
+        assert!(CandidateTier::Jianpin < CandidateTier::FuzzyFallback);
+        assert!(CandidateTier::FuzzyFallback < CandidateTier::Typo);
+        assert!(CandidateTier::Typo < CandidateTier::Fallback);
     }
 }

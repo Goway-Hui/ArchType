@@ -28,6 +28,10 @@ pub const GUID_TEXTSERVICE_CAT: GUID = GUID::from_u128(0x34745c63_b2f0_4784_8b67
 /// 「键盘」类别。
 pub const GUID_KEYBOARD_CAT: GUID = GUID::from_u128(0x13a016df_560b_46cd_947a_4c3af1e0e35d);
 
+/// COM in-proc server 工厂入口（由 Windows COM 运行时调用）。
+///
+/// # Safety
+/// 调用方（Windows COM）必须保证非空的 `rclsid`、`riid` 指向有效 `GUID`，`ppv` 指向可写指针槽。
 #[no_mangle]
 pub unsafe extern "system" fn DllGetClassObject(
     rclsid: *const GUID,

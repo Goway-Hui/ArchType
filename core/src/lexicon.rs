@@ -1714,10 +1714,9 @@ impl UserLexicon {
     /// 用户词 word 的（拼音, 频次），不是用户词是 None。
     pub fn entry(&self, word: &str) -> Option<(String, f64)> {
         let user = self.user.read().ok()?;
-        user.list
-            .iter()
-            .find(|(_, w, _)| w == word)
-            .map(|(pinyin, _, freq)| (pinyin.clone(), *freq))
+        let &idx = user.pos.get(word)?;
+        let (pinyin, _, freq) = user.list.get(idx)?;
+        Some((pinyin.clone(), *freq))
     }
 
     pub fn clear(&self) {

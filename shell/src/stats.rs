@@ -14,8 +14,11 @@ use archtype_core::stats_ffi::{
     archtype_stats_wait, ArchtypeStats,
 };
 
-/// macOS 的按键码平台编号（`ArchtypeStats::key` 的 platform 参数）
-const PLATFORM_MACOS: i32 = 1;
+/// 按键码平台编号（`ArchtypeStats::key` 的 platform 参数：1 = macOS NSEvent.keyCode，2 = Windows VK）。
+#[cfg(target_os = "windows")]
+const PLATFORM_KEY: i32 = 2;
+#[cfg(not(target_os = "windows"))]
+const PLATFORM_KEY: i32 = 1;
 
 pub struct Stats {
     handle: *mut ArchtypeStats,
@@ -46,7 +49,7 @@ impl Stats {
         unsafe { archtype_stats_enabled(self.handle) != 0 }
     }
 
-    /// 一次物理按键（NSEvent.keyCode）。
+    /// 一次物理按键（macOS 为 `NSEvent.keyCode`，Windows 为 Win32 `VK_*`）。
     pub fn record_key(&self, key_code: u16, sensitive: bool) {
         if !self.enabled() || sensitive {
             return;
@@ -54,7 +57,7 @@ impl Stats {
         unsafe {
             archtype_stats_key(
                 self.handle,
-                PLATFORM_MACOS,
+                PLATFORM_KEY,
                 u32::from(key_code),
                 1,
                 0,

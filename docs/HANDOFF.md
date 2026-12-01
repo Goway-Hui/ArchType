@@ -10,11 +10,12 @@
 - 引擎：Rust，`core/`，提供 C ABI
 - 插件：C++，`fcitx5-addon/`，调 C ABI
 - 语音：Rust，`voice/` + `voice-daemon/`（X11 热键 + 麦克风 + 识别器）；内置微信离线识别（`voice/src/wtlocal/`），约 100MB 的模型由用户在设置的「语音」页下载（插件不自己下载）
-- 外壳共用逻辑：Rust，`shell/`（按键、设置、引擎装载、会话驱动、统计、翻译、更新、语音），macOS 与将来的 Windows 共用
+- 外壳共用逻辑：Rust，`shell/`（按键、设置、引擎装载、会话驱动、统计、翻译、更新、语音），macOS 与 Windows 共用
 - macOS：Rust 外壳 `macos-rs/`（InputMethodKit 控制器、候选框、语音浮条、TIS 登记、更新、词库包命令），
   只装包这一层在 `macos/`（Info.plist、pkg、build.sh）
-- 设置界面：跨平台 NSH app，Rust，`settings-nsh/`（Linux 和 macOS 共用一份，按平台读写各自的配置路径）
-- 数据：开源词库（rime-ice），仓库自带简繁表
+- Windows：Rust TSF 外壳 `win-rs/`（COM 进程内 DLL + 自绘候选窗 + `archtype.exe`），MSI 打包在 `windows/`
+- 设置界面：跨平台 NSH app，Rust，`settings-nsh/`（Linux、macOS 与 Windows 共用一份，按平台读写各自的配置路径）
+- 数据：开源词库（rime-ice / 可选万象）、自训词级模型 `words.lm`、自训整句增强模型 `nnlm.bin` 与 OpenCC 简繁表
 
 ## 最短上手（5 条）
 
@@ -107,16 +108,16 @@ cargo run --release -p archtype-core --bin archtype-eval -- --lexicon /tmp/lexic
 |---|---|---|
 | 词库 | rime-ice | `tools/rime2tsv.py` 会顺着 `import_tables` 合并 |
 | 简繁表 | OpenCC（仓库自带生成物） | `tools/opencc2tsv.py` 可重新生成 |
-| 语言模型 | 无 | 自建 `tools/make_bigram.py` 效果为负，别默认开 |
+| 语言模型 | `words.lm` + `nnlm.bin` | LCCC + 中文维基自训（CC BY-SA 4.0，随安装包分发，详见 `docs/DATA.md` §3.2 / §3.5）；`tools/make_bigram.py` 仍仅作实验，别当默认 |
 | 用户词库 | 运行时产生 | `~/.local/share/archtype/user.tsv` |
 | 词库快照 | 自动生成 | `lexicon.tsv.wcache`，删了会重建 |
 
 ## 继续开发的优先级
 
-1. **真实语言模型**。排序质量最大的变量，也是上下文消歧的前提
-2. **让插件编过、跑起来**。所有验证链条的最后一环
-3. 神经网络重排（`head_word_nnlm` 目前恒为 0）
-4. 词组级简繁（现在只做字符级）
+1. **多平台实机交互验收**：覆盖 Linux（fcitx5 日常应用 + X11/麦克风语音）、macOS 与 Windows（TSF）真实应用打字
+2. **排序分层与 MixRank**：将后处理位置规则收拢为显式候选层级，清理零权重死特征
+3. **跨端设置去重**：让 `settings-nsh` 复用根 workspace 的 `archtype-net` / `archtype-lexicon` / `archtype-shell`
+4. **纯开源默认离线 ASR**：评估接入 `sherpa-onnx` 等开源模型，解除对第三方闭源语音包的单点依赖
 
 ## 别做的事
 

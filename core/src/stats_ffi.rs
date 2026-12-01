@@ -9,7 +9,7 @@
 use std::os::raw::{c_char, c_int, c_uint};
 use std::time::Duration;
 
-use crate::ffi::set_last_error;
+use crate::ffi::{ffi_guard, set_last_error};
 use crate::stats::{self, Recorder};
 
 pub struct ArchtypeStats {
@@ -29,26 +29,30 @@ unsafe fn cstr(ptr: *const c_char) -> Option<String> {
 /// 建一个记录器（关着）；`path` 是统计文件的绝对路径。不读、不建文件。失败返回 NULL。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_stats_new(path: *const c_char) -> *mut ArchtypeStats {
-    let Some(path) = (unsafe { cstr(path) }) else {
-        set_last_error("stats path is null or not utf8");
-        return std::ptr::null_mut();
-    };
-    if path.is_empty() {
-        set_last_error("stats path is empty");
-        return std::ptr::null_mut();
-    }
-    Box::into_raw(Box::new(ArchtypeStats {
-        recorder: Recorder::new(path),
-    }))
+    ffi_guard(std::ptr::null_mut(), || {
+        let Some(path) = (unsafe { cstr(path) }) else {
+            set_last_error("stats path is null or not utf8");
+            return std::ptr::null_mut();
+        };
+        if path.is_empty() {
+            set_last_error("stats path is empty");
+            return std::ptr::null_mut();
+        }
+        Box::into_raw(Box::new(ArchtypeStats {
+            recorder: Recorder::new(path),
+        }))
+    })
 }
 
 /// 交出最后攒着的（开着时），等写完再释放。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_stats_free(stats: *mut ArchtypeStats) {
-    if stats.is_null() {
-        return;
-    }
-    drop(unsafe { Box::from_raw(stats) });
+    ffi_guard((), || {
+        if stats.is_null() {
+            return;
+        }
+        drop(unsafe { Box::from_raw(stats) });
+    })
 }
 
 /// 打开（非 0）或关上（0）统计。关上时丢掉内存里还没交出去的计数，以后什么都不记。
@@ -57,24 +61,29 @@ pub unsafe extern "C" fn archtype_stats_set_enabled(
     stats: *mut ArchtypeStats,
     enabled: c_int,
 ) -> c_int {
-    let Some(stats) = (unsafe { stats.as_mut() }) else {
-        set_last_error("stats is null");
-        return -1;
-    };
-    stats.recorder.set_enabled(enabled != 0, stats::now_ms());
-    0
+    ffi_guard(-1, || {
+        let Some(stats) = (unsafe { stats.as_mut() }) else {
+            set_last_error("stats is null");
+            return -1;
+        };
+        stats.recorder.set_enabled(enabled != 0, stats::now_ms());
+        0
+    })
 }
 
 /// 1 开，0 关（或句柄为 NULL）。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_stats_enabled(stats: *const ArchtypeStats) -> c_int {
-    let Some(stats) = (unsafe { stats.as_ref() }) else {
-        return 0;
-    };
-    c_int::from(stats.recorder.enabled())
+    ffi_guard(0, || {
+        let Some(stats) = (unsafe { stats.as_ref() }) else {
+            return 0;
+        };
+        c_int::from(stats.recorder.enabled())
+    })
 }
 
-/// 一次物理按键。`platform`：0 = X11/fcitx5（`code` 是 XKB 键码），1 = macOS（`NSEvent.keyCode`）。
+/// 一次物理按键。`platform`：0 = X11/fcitx5（`code` 是 XKB 键码），
+/// 1 = macOS（`NSEvent.keyCode`），2 = Windows（Win32 `VK_*`）。
 /// `down` 非 0 表示按下。`flags` 带 ARCHTYPE_STATS_SENSITIVE 时不算。返回 0 成功，-1 参数错误。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_stats_key(
@@ -85,12 +94,14 @@ pub unsafe extern "C" fn archtype_stats_key(
     flags: c_uint,
     now_ms: i64,
 ) -> c_int {
-    let Some(stats) = (unsafe { stats.as_mut() }) else {
-        set_last_error("stats is null");
-        return -1;
-    };
-    stats.recorder.key(platform, code, down != 0, flags, now_ms);
-    0
+    ffi_guard(-1, || {
+        let Some(stats) = (unsafe { stats.as_mut() }) else {
+            set_last_error("stats is null");
+            return -1;
+        };
+        stats.recorder.key(platform, code, down != 0, flags, now_ms);
+        0
+    })
 }
 
 /// 一次上屏（文字只数各类字符有几个，不留下）。`cand_index` 是候选位置（1 起），不是选候选时为 0。
@@ -104,82 +115,90 @@ pub unsafe extern "C" fn archtype_stats_commit(
     flags: c_uint,
     now_ms: i64,
 ) -> c_int {
-    let Some(stats) = (unsafe { stats.as_mut() }) else {
-        set_last_error("stats is null");
-        return -1;
-    };
-    if !stats.recorder.enabled() || flags & stats::SENSITIVE != 0 {
-        return 0;
-    }
-    let Some(text) = (unsafe { cstr(text) }) else {
-        set_last_error("stats text is null or not utf8");
-        return -1;
-    };
-    let source = unsafe { cstr(source) }.unwrap_or_default();
-    let scheme = unsafe { cstr(scheme) }.unwrap_or_default();
-    stats.recorder.commit(
-        &text,
-        &source,
-        &scheme,
-        cand_index.max(0) as u32,
-        flags,
-        now_ms,
-    );
-    0
+    ffi_guard(-1, || {
+        let Some(stats) = (unsafe { stats.as_mut() }) else {
+            set_last_error("stats is null");
+            return -1;
+        };
+        if !stats.recorder.enabled() || flags & stats::SENSITIVE != 0 {
+            return 0;
+        }
+        let Some(text) = (unsafe { cstr(text) }) else {
+            set_last_error("stats text is null or not utf8");
+            return -1;
+        };
+        let source = unsafe { cstr(source) }.unwrap_or_default();
+        let scheme = unsafe { cstr(scheme) }.unwrap_or_default();
+        stats.recorder.commit(
+            &text,
+            &source,
+            &scheme,
+            cand_index.max(0) as u32,
+            flags,
+            now_ms,
+        );
+        0
+    })
 }
 
 /// 把攒着的计数交给写文件线程（不等写完；失焦时调）。返回 0。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_stats_flush(stats: *mut ArchtypeStats, now_ms: i64) -> c_int {
-    let Some(stats) = (unsafe { stats.as_mut() }) else {
-        set_last_error("stats is null");
-        return -1;
-    };
-    stats.recorder.flush(now_ms);
-    0
+    ffi_guard(-1, || {
+        let Some(stats) = (unsafe { stats.as_mut() }) else {
+            set_last_error("stats is null");
+            return -1;
+        };
+        stats.recorder.flush(now_ms);
+        0
+    })
 }
 
 /// 等交出去的都写完。`timeout_ms` < 0 一直等。返回 0 写完了，-1 有写失败的或等超时（原因见 archtype_last_error）。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_stats_wait(stats: *mut ArchtypeStats, timeout_ms: i64) -> c_int {
-    let Some(stats) = (unsafe { stats.as_mut() }) else {
-        set_last_error("stats is null");
-        return -1;
-    };
-    let timeout = (timeout_ms >= 0).then(|| Duration::from_millis(timeout_ms as u64));
-    match stats.recorder.wait(timeout) {
-        Ok(()) => 0,
-        Err(error) => {
-            set_last_error(error);
-            -1
+    ffi_guard(-1, || {
+        let Some(stats) = (unsafe { stats.as_mut() }) else {
+            set_last_error("stats is null");
+            return -1;
+        };
+        let timeout = (timeout_ms >= 0).then(|| Duration::from_millis(timeout_ms as u64));
+        match stats.recorder.wait(timeout) {
+            Ok(()) => 0,
+            Err(error) => {
+                set_last_error(error);
+                -1
+            }
         }
-    }
+    })
 }
 
 /// 设置界面用：清空统计（`stats.clear` 里的数加一，删掉统计文件）。输入法开着时攒着的旧计数也会丢掉。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_stats_clear(path: *const c_char) -> c_int {
-    let Some(path) = (unsafe { cstr(path) }) else {
-        set_last_error("stats path is null or not utf8");
-        return -1;
-    };
-    if path.trim().is_empty() {
-        set_last_error("stats path is empty");
-        return -1;
-    }
-    match stats::clear(std::path::Path::new(&path)) {
-        Ok(()) => 0,
-        Err(error) => {
-            set_last_error(error);
-            -1
+    ffi_guard(-1, || {
+        let Some(path) = (unsafe { cstr(path) }) else {
+            set_last_error("stats path is null or not utf8");
+            return -1;
+        };
+        if path.trim().is_empty() {
+            set_last_error("stats path is empty");
+            return -1;
         }
-    }
+        match stats::clear(std::path::Path::new(&path)) {
+            Ok(()) => 0,
+            Err(error) => {
+                set_last_error(error);
+                -1
+            }
+        }
+    })
 }
 
 /// 当前 Unix 毫秒，外壳不必自己算。
 #[no_mangle]
 pub extern "C" fn archtype_stats_now_ms() -> i64 {
-    stats::now_ms()
+    ffi_guard(0, stats::now_ms)
 }
 
 #[cfg(test)]

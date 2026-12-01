@@ -65,6 +65,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "archtype-lexicon"
+version = "0.9.3"
+dependencies = [
+ "archtype-net",
+ "serde_json",
+]
+
+[[package]]
+name = "archtype-net"
+version = "0.9.3"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "arraydeque"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -724,6 +739,8 @@ dependencies = [
 name = "nsh-app-archtype"
 version = "0.1.0"
 dependencies = [
+ "archtype-lexicon",
+ "archtype-net",
  "nsh-core",
  "serde_json",
  "sha2",

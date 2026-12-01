@@ -79,14 +79,34 @@ fn find_server(
     .or_else(|| downloaded.filter(|p| is_executable(p)))
 }
 
-/// 设置界面「下载」放 llama-server 的地方：`$XDG_DATA_HOME/archtype/llama/llama-server`
-/// （llama.cpp 官方发布的二进制，和它的动态库在同一个目录）。
+/// 设置界面「下载」放 llama-server 的地方（和它的动态库在同一个目录）：
+/// - Linux：`$XDG_DATA_HOME/archtype/llama/llama-server`
+/// - macOS：`~/Library/Application Support/ArchType/llama/llama-server`
+/// - Windows：`%APPDATA%\ArchType\llama\llama-server.exe`
 pub fn downloaded_server() -> Option<PathBuf> {
-    let data = match std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(std::env::var_os("HOME")?).join(".local/share"),
-    };
-    Some(data.join("archtype/llama/llama-server"))
+    #[cfg(target_os = "macos")]
+    {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        return Some(home.join("Library/Application Support/ArchType/llama/llama-server"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let appdata = PathBuf::from(std::env::var_os("APPDATA")?);
+        return Some(
+            appdata
+                .join("ArchType")
+                .join("llama")
+                .join("llama-server.exe"),
+        );
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let data = match std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => PathBuf::from(std::env::var_os("HOME")?).join(".local/share"),
+        };
+        Some(data.join("archtype/llama/llama-server"))
+    }
 }
 
 #[cfg(unix)]

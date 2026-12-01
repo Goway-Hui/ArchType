@@ -30,7 +30,11 @@ SPEC_DIR = ROOT / "spec"
 # 旧的 Python 设置界面已经删除（命令行在 cli/，图形界面在 settings-nsh）；
 # 路径保留只是为了在还留着它的旧 checkout / 分支上仍能对照
 SETTINGS = ROOT / "settings" / "archtype-config"
-ENDS = ("fcitx5", "settings", "macos")
+SETTINGS_NSH = ROOT / "settings-nsh"
+SHELL_CONFIG = ROOT / "shell" / "src" / "config.rs"
+WIN_RS = ROOT / "win-rs"
+LEXICON_RS = ROOT / "lexicon" / "src" / "lib.rs"
+ENDS = ("fcitx5", "settings", "macos", "windows")
 TYPES = ("bool", "int", "enum", "string", "key")
 # fcitx5 配置说明里的类型名
 FCITX_TYPES = {"Boolean": "bool", "Integer": "int", "Enum": "enum", "String": "string", "Key": "key"}
@@ -440,6 +444,206 @@ def check_settings_lexicon(pack, wc, home):
             same(wc.lexicon_pack_version(folder), case["version"], f"设置界面：装好的词库包 {case['files']} 的版本")
 
 
+# ---------------------------------------------------------------- 设置界面（settings-nsh）
+
+
+def _ts_items(source, var_name):
+    match = re.search(rf"export const {var_name}\b[^=]*=\s*\[(.*?)\];", source, re.S)
+    if not match:
+        return None
+    return re.findall(r'value:\s*"([^"]*)"\s*,\s*title:\s*"([^"]*)"', match.group(1))
+
+
+def check_settings_nsh(spec, pack):
+    """对照跨平台 NSH 设置界面（settings-nsh/options.ts、App.tsx、src/lib.rs）。"""
+    opts_path = SETTINGS_NSH / "options.ts"
+    app_path = SETTINGS_NSH / "App.tsx"
+    rust_path = SETTINGS_NSH / "src" / "lib.rs"
+    opts = opts_path.read_text(encoding="utf-8")
+    app = app_path.read_text(encoding="utf-8")
+    rust = rust_path.read_text(encoding="utf-8")
+
+    mine = settings_for(spec, "settings")
+    mine_by_key = {s["key"]: s for s in mine}
+    by_key = {s["key"]: s for s in spec["settings"]}
+
+    # 1. 键集合覆盖：UI 中用到的 Config.get/set 和 fuzzyGroups 键必须都在规格里，且规格里每个 settings 键都有覆盖
+    used_get = set(re.findall(r'Config\.get\("([A-Za-z0-9_]+)"\)', app))
+    used_set = set(re.findall(r'Config\.set\("([A-Za-z0-9_]+)"', app))
+    fuzzy_entries = re.findall(
+        r'key:\s*"(Fuzzy[A-Za-z0-9_]+)"\s*,\s*label:\s*"[^"]+"\s*,\s*default:\s*(true|false)',
+        opts,
+    )
+    fuzzy_keys = {k for k, _ in fuzzy_entries}
+    ui_keys = used_get | used_set | fuzzy_keys
+    rust_literals = set(re.findall(r'"([A-Z][A-Za-z0-9_]+)"', rust))
+    covered_keys = ui_keys | (rust_literals & set(mine_by_key))
+    same_set(covered_keys, mine_by_key.keys(), "settings-nsh：覆盖的设置项键集合")
+    unknown_ui = sorted(ui_keys - set(mine_by_key))
+    check(not unknown_ui, "settings-nsh：App.tsx/options.ts 引用了规格外或非 settings 平台的键", unknown_ui)
+
+    # 2. 默认值对照（string / enum / int / bool / fuzzy）
+    for match in re.finditer(r'Config\.get\("([A-Za-z0-9_]+)"\)\s*\|\|\s*"([^"]*)"', app):
+        key, actual = match.group(1), match.group(2)
+        if key in mine_by_key:
+            same(actual, default_for(mine_by_key[key], "settings"), f"settings-nsh：{key} 的默认值")
+    for match in re.finditer(r'boolOf\(Config\.get\("([A-Za-z0-9_]+)"\),\s*(true|false)\)', app):
+        key, actual = match.group(1), "True" if match.group(2) == "true" else "False"
+        if key in mine_by_key:
+            same(actual, default_for(mine_by_key[key], "settings"), f"settings-nsh：{key} 的布尔默认值")
+    for key, raw in fuzzy_entries:
+        actual = "True" if raw == "true" else "False"
+        if key in mine_by_key:
+            same(actual, default_for(mine_by_key[key], "settings"), f"settings-nsh：模糊音 {key} 的默认值")
+
+    # 3. 模糊音分组键集
+    same_set(fuzzy_keys, [s["key"] for s in mine if s.get("group") == "fuzzy"], "settings-nsh：fuzzyGroups 的键")
+
+    # 4. 枚举选项与快捷键预设（含顺序及中文名）
+    enum_tables = {
+        "CandidateLayout": "layoutItems",
+        "ArrowKeys": "arrowKeyItems",
+        "ShuangpinScheme": "shuangpinItems",
+        "ShiftToggle": "shiftItems",
+        "InitialMode": "initialModeItems",
+        "WindowMode": "windowModeItems",
+        "SelectKeys": "selectKeyItems",
+        "PunctuationStyle": "punctStyleItems",
+        "TranslateTarget": "translateTargetItems",
+    }
+    for key, var in enum_tables.items():
+        items = _ts_items(opts, var)
+        if check(items is not None, f"settings-nsh：options.ts 缺少 {var}"):
+            same([v for v, _ in items], enum_values(by_key[key]), f"settings-nsh：{key}（{var}）的选项值")
+            spec_names = [
+                (v["value"], v["name"])
+                for v in by_key[key]["values"]
+                if isinstance(v, dict) and "name" in v
+            ]
+            if spec_names:
+                same(items, spec_names, f"settings-nsh：{key}（{var}）的显示名")
+
+    preset_tables = {
+        "EmojiKey": "emojiKeyItems",
+        "VoiceKey": "voiceKeyItems",
+        "ToggleKey": "toggleKeyItems",
+        "TranslateModeKey": "translateModeKeyItems",
+    }
+    for key, var in preset_tables.items():
+        items = _ts_items(opts, var)
+        if check(items is not None, f"settings-nsh：options.ts 缺少 {var}"):
+            same([v for v, _ in items], by_key[key]["presets"]["settings"], f"settings-nsh：{key}（{var}）的预设")
+
+    # 5. PageSize 控件范围
+    ps = re.search(
+        r'StepInput\s+value=\{pageSize\(\)\}\s+min=\{(\d+)\}\s+max=\{(\d+)\}',
+        app,
+        re.S,
+    )
+    if check(ps is not None, "settings-nsh：App.tsx 未找到 PageSize 的 StepInput 范围"):
+        same((int(ps.group(1)), int(ps.group(2))), (by_key["PageSize"]["min"], by_key["PageSize"]["max"]),
+             "settings-nsh：PageSize 范围")
+
+    # 6. 翻译引擎、哔哩哔哩模型与服务商预设
+    eng_items = _ts_items(opts, "translateEngineItems")
+    if check(eng_items is not None, "settings-nsh：options.ts 缺少 translateEngineItems"):
+        same(eng_items, [(e["id"], e["name"]) for e in spec["translateEngines"]["items"]],
+             "settings-nsh：translateEngineItems")
+    notes_match = re.search(r"export const translateEngineNotes\b[^=]*=\s*\{(.*?)\};", opts, re.S)
+    if check(notes_match is not None, "settings-nsh：options.ts 缺少 translateEngineNotes"):
+        notes = dict(re.findall(r'(\w+):\s*"([^"]*)"', notes_match.group(1)))
+        same(notes, {e["id"]: e["note"] for e in spec["translateEngines"]["items"]},
+             "settings-nsh：translateEngineNotes")
+
+    bili = spec["translateBilibili"]
+    url_match = re.search(r'export const BILIBILI_URL\s*=\s*"([^"]+)";', opts)
+    same(url_match.group(1) if url_match else None, bili["url"], "settings-nsh：BILIBILI_URL")
+    bili_models = _ts_items(opts, "biliModelItems")
+    if check(bili_models is not None, "settings-nsh：options.ts 缺少 biliModelItems"):
+        same(bili_models, [(m["id"], m["name"]) for m in bili["models"]], "settings-nsh：biliModelItems")
+    check(f'"{bili["host"]}"' in rust, "settings-nsh/src/lib.rs：包含哔哩哔哩主机名", bili["host"])
+    check(f'"{bili["default"]}"' in rust, "settings-nsh/src/lib.rs：包含哔哩哔哩默认模型", bili["default"])
+
+    prov_match = re.search(r"export const translateProviders\s*=\s*\[(.*?)\];", opts, re.S)
+    if check(prov_match is not None, "settings-nsh：options.ts 缺少 translateProviders"):
+        provs = re.findall(
+            r'title:\s*"([^"]*)"\s*,\s*base:\s*"([^"]*)"\s*,\s*model:\s*"([^"]*)"',
+            prov_match.group(1),
+        )
+        same(provs, [(p["name"], p["url"], p["model"]) for p in spec["translateProviders"]["items"]],
+             "settings-nsh：translateProviders")
+
+    # 7. 共享 crate 复用与万象词库包契约（spec/lexicon-pack.json）
+    cargo_toml = (SETTINGS_NSH / "Cargo.toml").read_text(encoding="utf-8")
+    check("archtype-net" in cargo_toml, "settings-nsh/Cargo.toml：依赖共享 archtype-net")
+    check("archtype-lexicon" in cargo_toml, "settings-nsh/Cargo.toml：依赖共享 archtype-lexicon")
+    check("archtype_net::ini::" in rust, "settings-nsh/src/lib.rs：复用 archtype_net::ini 读写配置")
+    check("archtype_net::expected_digest" in rust, "settings-nsh/src/lib.rs：复用 archtype_net::expected_digest")
+    check("archtype_lexicon::install_pack" in rust, "settings-nsh/src/lib.rs：复用 archtype_lexicon::install_pack")
+    lexicon_rs = LEXICON_RS.read_text(encoding="utf-8")
+    check(f'/{pack["folder"]}' in lexicon_rs, "lexicon/src/lib.rs：万象词库目录与规格一致", pack["folder"])
+    check(f'"{pack["assetPrefix"]}"' in lexicon_rs, "lexicon/src/lib.rs：万象词库前缀与规格一致", pack["assetPrefix"])
+    check(f'"{pack["assetSuffix"]}"' in lexicon_rs, "lexicon/src/lib.rs：万象词库后缀与规格一致", pack["assetSuffix"])
+    check(f'{pack["minEntries"]:_}' in lexicon_rs or str(pack["minEntries"]) in lexicon_rs,
+          "lexicon/src/lib.rs：万象词库最低词条数与规格一致", pack["minEntries"])
+    for fname in pack["files"]:
+        check(f'"{fname}"' in lexicon_rs, f"lexicon/src/lib.rs：包含词库包白名单文件 {fname}")
+
+    # 8. Windows 平台分支（settings-nsh/src/lib.rs）
+    for fn_name in ("config_path", "install_source", "fcitx_running", "font_size", "set_font_size", "voice_devices"):
+        fn_match = re.search(rf"pub fn {fn_name}\b[^{{]*\{{(.*?)\n    \}}", rust, re.S)
+        if check(fn_match is not None, f"settings-nsh/src/lib.rs：存在 {fn_name}"):
+            check("on_windows()" in fn_match.group(1), f"settings-nsh/src/lib.rs：{fn_name} 处理 Windows 平台分支")
+
+
+# ---------------------------------------------------------------- Windows（win-rs + archtype-shell）
+
+
+def check_windows(spec):
+    """对照 Windows TSF 外壳（win-rs）及其共享配置实现（shell/src/config.rs）。"""
+    shell_rs = SHELL_CONFIG.read_text(encoding="utf-8")
+    win_cargo = (WIN_RS / "Cargo.toml").read_text(encoding="utf-8")
+
+    # 1. win-rs 复用共享 archtype-shell 与 archtype-lexicon
+    check("archtype-shell" in win_cargo, "win-rs/Cargo.toml：依赖共享 archtype-shell")
+    check("archtype-lexicon" in win_cargo, "win-rs/Cargo.toml：依赖共享 archtype-lexicon")
+
+    # 2. shell/src/config.rs KEYS 与 spec 中 windows 平台键集合完全一致
+    keys_match = re.search(r"pub const KEYS:\s*\[&str;\s*\d+\]\s*=\s*\[(.*?)\];", shell_rs, re.S)
+    if check(keys_match is not None, "Windows（archtype-shell）：在 shell/src/config.rs 找到 KEYS"):
+        shell_keys = re.findall(r'"([A-Za-z0-9_]+)"', keys_match.group(1))
+        win_spec = settings_for(spec, "windows")
+        same_set(shell_keys, [s["key"] for s in win_spec], "Windows（archtype-shell）：KEYS 键集合")
+
+    # 3. shell/src/config.rs 对整数范围采用 clamp（与 spec readRules.outOfRange.windows 一致）
+    same(spec["readRules"]["outOfRange"]["windows"], "clamp", "Windows：readRules.outOfRange 为 clamp")
+    by_key = {s["key"]: s for s in spec["settings"]}
+    for key, low, high in (
+        ("PageSize", by_key["PageSize"]["min"], by_key["PageSize"]["max"]),
+        ("TranslateIdleMinutes", by_key["TranslateIdleMinutes"]["min"], by_key["TranslateIdleMinutes"]["max"]),
+    ):
+        check(f".clamp({low}, {high})" in shell_rs, f"Windows（archtype-shell）：{key} 夹紧范围 {low}..={high}")
+    cfs_low, cfs_high = by_key["CandidateFontSize"]["min"], by_key["CandidateFontSize"]["max"]
+    check(
+        f".clamp({cfs_low}.0, {cfs_high}.0)" in shell_rs,
+        f"Windows（archtype-shell）：CandidateFontSize 夹紧范围 {cfs_low}..={cfs_high}",
+    )
+
+    # 4. shell/src/config.rs 复用共享 archtype_net::ini，并验证 win-rs 引用的 Config 字段均存在
+    check("archtype_net::ini::unquote" in shell_rs, "Windows（archtype-shell）：复用 archtype_net::ini::unquote")
+    check("archtype_net::ini::set_key_in_file" in shell_rs, "Windows（archtype-shell）：复用 archtype_net::ini::set_key_in_file")
+    struct_match = re.search(r"pub struct Config\s*\{(.*?)\n\}", shell_rs, re.S)
+    if check(struct_match is not None, "Windows（archtype-shell）：找到 pub struct Config"):
+        config_fields = set(re.findall(r"pub\s+([a-z0-9_]+)\s*:", struct_match.group(1)))
+        config_methods = set(re.findall(r"pub fn\s+([a-z0-9_]+)\s*\(", shell_rs))
+        valid_members = config_fields | config_methods
+        win_src = "\n".join(p.read_text(encoding="utf-8") for p in sorted((WIN_RS / "src").rglob("*.rs")))
+        used_members = set(re.findall(r"\bconfig\.([a-z][a-z0-9_]*)\b", win_src))
+        # 排除本地非 Config 方法（如 clone）
+        unknown = sorted(used_members - valid_members - {"clone"})
+        check(not unknown, "Windows（win-rs）：访问的 config 字段/方法均定义在 archtype_shell::Config", unknown)
+
+
 # ---------------------------------------------------------------- fcitx5 插件（C++）
 
 
@@ -508,13 +712,21 @@ def main(argv):
     spec, pack = load_spec("config.json"), load_spec("lexicon-pack.json")
     check_spec(spec, pack)
     ends = "规格"
+    # 新跨平台设置界面（settings-nsh）
+    if (SETTINGS_NSH / "App.tsx").is_file():
+        check_settings_nsh(spec, pack)
+        ends += "、settings-nsh"
+    # Windows 外壳（win-rs + archtype-shell）
+    if SHELL_CONFIG.is_file() and (WIN_RS / "Cargo.toml").is_file():
+        check_windows(spec)
+        ends += "、Windows"
     # Python 设置界面已删（命令行在 cli/，图形界面在 settings-nsh）：只在它还在时对照它。
     if SETTINGS.is_file():
         with tempfile.TemporaryDirectory() as home:
             wc = import_settings(home)
             check_settings(spec, wc, home)
             check_settings_lexicon(pack, wc, home)
-        ends = "规格、设置界面"
+        ends += "、设置界面"
     if fcitx5:
         check_fcitx5(spec, fcitx5)
         ends += "、fcitx5 插件"

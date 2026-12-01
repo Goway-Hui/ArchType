@@ -2,6 +2,7 @@
 //! `App.tsx` 从 `archtype/native` 导入。
 
 use nsh_core::prelude::*;
+use std::env;
 use std::fs;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
@@ -98,55 +99,16 @@ fn read(path: &str) -> String {
 }
 
 fn atomic_write(path: &str, text: &str) -> bool {
-    if let Some(dir) = Path::new(path).parent() {
-        let _ = fs::create_dir_all(dir);
-    }
-    let tmp = format!("{path}.tmp");
-    if fs::write(&tmp, text).is_err() {
-        return false;
-    }
-    fs::rename(&tmp, path).is_ok()
+    archtype_net::ini::atomic_write(Path::new(path), text)
 }
 
-/// 更新 `key=value`，保留注释、未知键和分组行；没有就追加。
+/// 更新顶层 `key=value`（与 `archtype-shell` / `cli` 共用 `archtype_net::ini`）。
 fn set_key(path: &str, key: &str, value: &str) -> bool {
-    let text = read(path);
-    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let mut found = false;
-    for line in &mut lines {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
-            continue;
-        }
-        if let Some((k, _)) = trimmed.split_once('=') {
-            if k.trim() == key {
-                *line = format!("{key}={value}");
-                found = true;
-                break;
-            }
-        }
-    }
-    if !found {
-        lines.push(format!("{key}={value}"));
-    }
-    let mut out = lines.join("\n");
-    out.push('\n');
-    atomic_write(path, &out)
+    archtype_net::ini::set_key_in_file(Path::new(path), key, value)
 }
 
 fn get_key(path: &str, key: &str) -> String {
-    for line in read(path).lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            if k.trim() == key {
-                return v.trim().to_string();
-            }
-        }
-    }
-    String::new()
+    archtype_net::ini::get_key_in_file(Path::new(path), key)
 }
 
 fn json_get(path: &str, key: &str) -> String {
@@ -213,11 +175,74 @@ const LOCAL_MODEL_URL: &str =
 const LOCAL_MODEL_SHA256: &str = "4383ac0c3c8e476de98ff979c2a3f069f8c4fb385e7860cf2d28da896cc477c7";
 const LOCAL_MODEL_SIZE: u64 = 1_133_080_512;
 
-/// llama.cpp 运行程序（x86_64），与旧版 LLAMA_BUILD / LLAMA_ASSETS 一致。
+/// llama.cpp 官方运行程序（MIT 许可），按 OS + CPU 架构选择，与旧版 LLAMA_BUILD / LLAMA_ASSETS 一致。
 const LLAMA_BUILD: &str = "b12110";
-const LLAMA_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-ubuntu-x64.tar.gz";
-const LLAMA_SHA256: &str = "368227edcc229be5f9bed16a2223d79b5e41d0ac2e19bcf5825e82291c060e55";
-const LLAMA_SIZE: u64 = 23_051_958;
+const LLAMA_PAGE: &str = "https://github.com/ggml-org/llama.cpp";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LlamaAsset {
+    platform: &'static str,
+    size: u64,
+    sha256: &'static str,
+}
+
+impl LlamaAsset {
+    fn url(self) -> String {
+        if let Ok(custom) = env::var("ARCHTYPE_LLAMA_URL")
+            && !custom.trim().is_empty()
+        {
+            return custom;
+        }
+        format!(
+            "{LLAMA_PAGE}/releases/download/{LLAMA_BUILD}/llama-{LLAMA_BUILD}-bin-{}.tar.gz",
+            self.platform
+        )
+    }
+
+    fn expected_sha256(self) -> String {
+        if let Ok(custom) = env::var("ARCHTYPE_LLAMA_SHA256")
+            && !custom.trim().is_empty()
+        {
+            return custom;
+        }
+        self.sha256.to_string()
+    }
+}
+
+/// 按系统与架构挑选官方 llama-server 压缩包；NixOS（无 /lib64/ld-linux）及未提供校验包的平台返回 None。
+fn llama_asset_for(os: &str, arch: &str, nixos: bool) -> Option<LlamaAsset> {
+    if nixos {
+        return None;
+    }
+    match (os, arch) {
+        ("linux", "x86_64") => Some(LlamaAsset {
+            platform: "ubuntu-x64",
+            size: 23_051_958,
+            sha256: "368227edcc229be5f9bed16a2223d79b5e41d0ac2e19bcf5825e82291c060e55",
+        }),
+        ("linux", "aarch64") => Some(LlamaAsset {
+            platform: "ubuntu-arm64",
+            size: 18_723_578,
+            sha256: "4758b51335e37b4346251f2687d64841ff1c07ecb27fc46323945bb2ec9c44d2",
+        }),
+        ("macos", "aarch64") => Some(LlamaAsset {
+            platform: "macos-arm64",
+            size: 16_650_691,
+            sha256: "4f5b8de12e0b9516658ca6a5764c6ffb3d7c659c3dd538556b1413c7b4050662",
+        }),
+        ("macos", "x86_64") => Some(LlamaAsset {
+            platform: "macos-x64",
+            size: 12_388_601,
+            sha256: "c8094268b6bf62f4998f0e45656fd9f5e2d4afb6b1cd0044d761db64be1dd47d",
+        }),
+        _ => None,
+    }
+}
+
+fn current_llama_asset() -> Option<LlamaAsset> {
+    let nixos = Path::new("/etc/NIXOS").exists();
+    llama_asset_for(env::consts::OS, env::consts::ARCH, nixos)
+}
 
 /// 离线翻译下载进度（字节），与语音包的进度分开，避免互相覆盖。
 static LOCAL_PROGRESS: LazyLock<Mutex<(u64, u64)>> = LazyLock::new(|| Mutex::new((0, 0)));
@@ -399,10 +424,10 @@ fn curl(url: &str, key: &str, body: Option<&str>, timeout: u32) -> Result<String
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| format!("跑不了 curl：{error}"))?;
-    if let Some(body) = body {
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(body.as_bytes()).ok();
-        }
+    if let Some(body) = body
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        stdin.write_all(body.as_bytes()).ok();
     }
     let output = child
         .wait_with_output()
@@ -708,7 +733,7 @@ fn url_ok(url: &str) -> bool {
             "-A",
             &format!("ArchType/{}", Config::version()),
             "-o",
-            "/dev/null",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
             url,
         ])
         .status()
@@ -772,16 +797,7 @@ fn update_install_work(release: String) {
             update_set_state("error:发布包文件名无效".to_string());
             return;
         }
-        let expected = sums
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split_whitespace();
-                let digest = fields.next()?;
-                let file_name = fields.next()?.trim_start_matches('*');
-                (file_name == name).then(|| digest.to_lowercase())
-            })
-            .next();
-        let Some(expected) = expected else {
+        let Some(expected) = archtype_net::expected_digest(&sums, &name) else {
             update_set_state(format!("error:SHA256SUMS 里没有 {name}"));
             return;
         };
@@ -791,7 +807,7 @@ fn update_install_work(release: String) {
             return;
         }
         update_set_state("verifying".to_string());
-        match sha256_of(&path) {
+        match archtype_net::sha256(&path) {
             Ok(actual) if actual == expected => {}
             Ok(_) => {
                 let _ = fs::remove_file(&path);
@@ -1049,23 +1065,6 @@ fn download_resumable(
     Ok(())
 }
 
-/// 计算文件 SHA256（纯 Rust 实现，不依赖 sha256sum 命令）。
-fn sha256_of(path: &str) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 1 << 16];
-    loop {
-        let read = file.read(&mut buffer).map_err(|e| e.to_string())?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
 fn install_voice() -> Result<(), String> {
     let dir = format!("{}/wtlocal", Config::data_dir());
     let pack = format!("{}/wtlocal.apk", Config::data_dir());
@@ -1154,17 +1153,11 @@ fn windows_update_install(release: String) -> bool {
                 return;
             }
         };
-        let expected = sums.lines().find_map(|line| {
-            let mut fields = line.split_whitespace();
-            let digest = fields.next()?;
-            let file = fields.next()?.trim_start_matches('*');
-            (file == name).then(|| digest.to_lowercase())
-        });
-        let Some(expected) = expected else {
+        let Some(expected) = archtype_net::expected_digest(&sums, &name) else {
             update_set_state(format!("error:SHA256SUMS 里没有 {name}"));
             return;
         };
-        match sha256_of(&msi.to_string_lossy()) {
+        match archtype_net::sha256(&msi.to_string_lossy()) {
             Ok(actual) if actual == expected => {}
             Ok(_) => {
                 let _ = std::fs::remove_file(&msi);
@@ -1317,6 +1310,9 @@ impl Config {
         if on_macos() {
             return "装到 ~/Library/Input Methods，更新时下载新的 pkg 再装一遍".to_string();
         }
+        if on_windows() {
+            return "由 Windows 安装包（MSI）管理，更新时下载新的 MSI 覆盖安装".to_string();
+        }
         for (manager, query) in [
             ("pacman", vec!["-Qq", "archtype"]),
             ("dpkg", vec!["-s", "archtype"]),
@@ -1338,6 +1334,10 @@ impl Config {
 
     /// fcitx5 是否在运行（pgrep -x fcitx5，同旧版 _fcitx_running）。
     pub fn fcitx_running() -> bool {
+        // Windows 上 TSF DLL 由系统随宿主按需加载，没有 fcitx5/pgrep
+        if on_windows() {
+            return true;
+        }
         // macOS 上输入法由系统按需拉起，看 ArchType 进程在不在
         let name = if on_macos() { "ArchType" } else { "fcitx5" };
         std::process::Command::new("pgrep")
@@ -1349,17 +1349,17 @@ impl Config {
             .unwrap_or(false)
     }
 
-    /// 当前候选字号（Linux 是 classicui 的 Font 末尾数字；macOS 是 archtype.conf 的 CandidateFontSize）。
+    /// 当前候选字号（Linux 是 classicui 的 Font 末尾数字；macOS / Windows 是 archtype.conf 的 CandidateFontSize）。
     pub fn font_size() -> String {
-        if on_macos() {
+        if on_macos() || on_windows() {
             return clamp_candidate_font_size(&Config::get("CandidateFontSize".to_string()));
         }
         font_size_of(&Config::classicui_get("Font".to_string()))
     }
 
-    /// 改候选字号（Linux 保留字体名；macOS 写 CandidateFontSize）。
+    /// 改候选字号（Linux 保留字体名；macOS / Windows 写 CandidateFontSize）。
     pub fn set_font_size(size: String) -> bool {
-        if on_macos() {
+        if on_macos() || on_windows() {
             let value = clamp_candidate_font_size(&size);
             let ok = Config::set("CandidateFontSize".to_string(), value);
             Config::reload_config();
@@ -1383,9 +1383,9 @@ impl Config {
     }
 
     /// 录音设备（Linux 是 ALSA PCM 名，cpal 用的就是 `arecord -L` 里这些）：JSON 字符串数组。
-    /// macOS 没有这一项设置（spec 的 MicDevice 只给 Linux），始终用系统默认输入。
+    /// macOS / Windows 没有这一项设置（spec 的 MicDevice 只给 Linux），始终用系统默认输入。
     pub fn voice_devices() -> String {
-        if on_macos() {
+        if on_macos() || on_windows() {
             return "[]".to_string();
         }
         let Ok(output) = std::process::Command::new("arecord").arg("-L").output() else {
@@ -1433,16 +1433,14 @@ impl Config {
     /// 设置界面版本：打包时 `nsh package --app-version` 写进同目录 nsh/app.json，界面跟着安装包走；
     /// 开发时（nsh run，没有 app.json）显示 dev。
     pub fn version() -> String {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if let Ok(text) = std::fs::read_to_string(dir.join("nsh/app.json")) {
-                    if let Some(start) = text.find("\"version\":\"") {
-                        let rest = &text[start + "\"version\":\"".len()..];
-                        if let Some(end) = rest.find('"') {
-                            return rest[..end].to_string();
-                        }
-                    }
-                }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+            && let Ok(text) = std::fs::read_to_string(dir.join("nsh/app.json"))
+            && let Some(start) = text.find("\"version\":\"")
+        {
+            let rest = &text[start + "\"version\":\"".len()..];
+            if let Some(end) = rest.find('"') {
+                return rest[..end].to_string();
             }
         }
         "dev".to_string()
@@ -1594,38 +1592,10 @@ impl Config {
         ids.join("\n")
     }
 
-    /// 最新发布版的版本号（不带 v），只用网页：releases/latest 会跳到 /releases/tag/vX.Y.Z。
-    /// 不查 GitHub 接口，限流（403/429）也不影响检查更新。
-    /// 命令行也有一份同样的解析（cli/src/net.rs 的 latest_release_tag），改这里时两处一起改。
+    /// 最新发布版的版本号（不带 v），复用 `archtype_net::latest_release_tag`。
     fn latest_tag_via_web() -> Result<String, String> {
-        let output = std::process::Command::new("curl")
-            .args([
-                "-sS",
-                "-L",
-                "--max-time",
-                "20",
-                "-A",
-                &format!("ArchType/{}", Config::version()),
-                "-o",
-                "/dev/null",
-                "-w",
-                "%{url_effective}",
-                "https://github.com/Goway-Hui/ArchType/releases/latest",
-            ])
-            .output()
-            .map_err(|error| format!("跑不了 curl：{error}"))?;
-        if !output.status.success() {
-            return Err("连不上 GitHub".to_string());
-        }
-        let effective = String::from_utf8_lossy(&output.stdout);
-        let Some((_, tail)) = effective.rsplit_once("/tag/") else {
-            return Err("GitHub 上没有找到发布版本".to_string());
-        };
-        let tag = tail.trim().trim_start_matches('v').to_string();
-        if tag.is_empty() || !tag.chars().any(|c| c.is_ascii_digit()) {
-            return Err("GitHub 上没有找到发布版本".to_string());
-        }
-        Ok(tag)
+        archtype_net::latest_release_tag()
+            .ok_or_else(|| "连不上 GitHub 或没有找到发布版本".to_string())
     }
 
     /// 查最新版本；返回 {"ok":true,"current","tag","url","notes","assets","newer"}。
@@ -1983,11 +1953,11 @@ impl Config {
                 out.push('\n');
                 continue;
             }
-            if let Some((key, _)) = trimmed.split_once('=') {
-                if KEEP.contains(&key.trim()) {
-                    out.push_str(line);
-                    out.push('\n');
-                }
+            if let Some((key, _)) = trimmed.split_once('=')
+                && KEEP.contains(&key.trim())
+            {
+                out.push_str(line);
+                out.push('\n');
             }
         }
         atomic_write(&path, &out)
@@ -2137,7 +2107,7 @@ impl Config {
 
     /// 离线翻译是否就绪：模型与 llama-server 都在。返回 "ready" 或 "missing"。
     pub fn local_ready() -> String {
-        if local_model_path().is_file() && llama_server_path().is_file() {
+        if local_model_path().is_file() && has_llama_server() {
             "ready".to_string()
         } else {
             "missing".to_string()
@@ -2147,7 +2117,7 @@ impl Config {
     /// 离线翻译还差什么："model"、"llama"、"both" 或 "ready"。
     pub fn local_missing() -> String {
         let model = !local_model_path().is_file();
-        let llama = !llama_server_path().is_file();
+        let llama = !has_llama_server();
         match (model, llama) {
             (true, true) => "both",
             (true, false) => "model",
@@ -2322,11 +2292,11 @@ impl Config {
         let mut lines = custom_lines(&path);
         let mut found = false;
         for line in lines.iter_mut() {
-            if let Some((_, existing)) = line.split_once('\t') {
-                if existing == word {
-                    *line = format!("{pinyin}\t{word}");
-                    found = true;
-                }
+            if let Some((_, existing)) = line.split_once('\t')
+                && existing == word
+            {
+                *line = format!("{pinyin}\t{word}");
+                found = true;
             }
         }
         if !found {
@@ -2464,8 +2434,8 @@ impl Config {
     pub fn stats_clear() -> bool {
         let dir = Config::data_dir();
         let clear_path = format!("{dir}/stats.clear");
-        let count = read(&clear_path).trim().parse::<u64>().unwrap_or(0) + 1;
-        let count = if count >= u64::MAX { 1 } else { count };
+        let prev = read(&clear_path).trim().parse::<u64>().unwrap_or(0);
+        let count = if prev == u64::MAX { 1 } else { prev + 1 };
         if !atomic_write(&clear_path, &format!("{count}\n")) {
             return false;
         }
@@ -2802,10 +2772,10 @@ fn fcitx_file_hotkey_has_shift_conflict() -> bool {
             continue;
         }
         // 列表项形如 0=Shift_L
-        if let Some((_, key)) = line.split_once('=') {
-            if !bare_shift(key.trim()).is_empty() {
-                return true;
-            }
+        if let Some((_, key)) = line.split_once('=')
+            && !bare_shift(key.trim()).is_empty()
+        {
+            return true;
         }
     }
     false
@@ -2825,18 +2795,65 @@ fn local_llama_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(format!("{}/llama", Config::data_dir()))
 }
 
-/// llama-server 可执行文件路径（解压后位于 llama-<build>/llama-server）
+/// llama-server 可执行文件路径（对齐核心 `llama::downloaded_server`：`<data_dir>/llama/llama-server[.exe]`）。
 fn llama_server_path() -> std::path::PathBuf {
+    let bin = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+    local_llama_dir().join(bin)
+}
+
+/// 兼容旧版设置界面曾解压出的嵌套路径 `llama/llama-<build>/llama-server`。
+fn legacy_llama_server_path() -> std::path::PathBuf {
+    let bin = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
     local_llama_dir()
         .join(format!("llama-{LLAMA_BUILD}"))
-        .join("llama-server")
+        .join(bin)
+}
+
+/// 系统 PATH、自定义路径或已下载目录中是否已有可用的 llama-server。
+fn has_llama_server() -> bool {
+    let custom = Config::get("TranslateLlamaServer".to_string());
+    let name = custom.trim();
+    if !name.is_empty() {
+        let expanded = if let Some(rest) = name.strip_prefix("~/") {
+            std::path::PathBuf::from(home()).join(rest)
+        } else {
+            std::path::PathBuf::from(name)
+        };
+        if expanded.is_file() {
+            return true;
+        }
+        if !name.contains('/') && !name.contains('\\') && in_path(name) {
+            return true;
+        }
+    }
+    let default_bin = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+    llama_server_path().is_file() || legacy_llama_server_path().is_file() || in_path(default_bin)
+}
+
+fn in_path(name: &str) -> bool {
+    let Some(paths) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&paths).any(|dir| dir.join(name).is_file())
 }
 
 /// 下载 → 校验 SHA256 → 才改名。校验不过删掉 .part（同旧版），不留坏文件。
 fn fetch_and_verify(url: &str, dest: &std::path::Path, size: u64, sha: &str) -> Result<(), String> {
     let dest_str = dest.to_string_lossy().to_string();
     download_resumable(url, &dest_str, size, &LOCAL_PROGRESS, &LOCAL_CANCEL)?;
-    let digest = sha256_of(&dest_str)?;
+    let digest = archtype_net::sha256(&dest_str)?;
     if digest != sha {
         let _ = fs::remove_file(&dest_str);
         return Err("下载的文件校验不对（SHA256 不一致），已删除，请重试".to_string());
@@ -2874,21 +2891,37 @@ fn check_tar_members(archive: &str, allowed: impl Fn(&str) -> bool) -> Result<()
     Ok(())
 }
 
-/// 下载 llama.cpp 运行程序，校验后解压到 llama 目录，并设为可执行。
+/// 按当前系统与架构下载 llama.cpp 运行程序，校验后解压到 llama 目录并设为可执行。
 fn install_llama() -> Result<(), String> {
-    let archive = local_llama_dir().join("llama.tar.gz");
-    fs::create_dir_all(local_llama_dir()).map_err(|e| e.to_string())?;
-    fetch_and_verify(LLAMA_URL, &archive, LLAMA_SIZE, LLAMA_SHA256)?;
+    let Some(asset) = current_llama_asset() else {
+        return Err(if Path::new("/etc/NIXOS").exists() {
+            "NixOS 请在系统配置中安装 pkgs.llama-cpp，不下载官方二进制".to_string()
+        } else {
+            format!(
+                "当前平台（{}-{}）暂无内置 llama-server 下载包，请自行安装 llama.cpp 并在设置中填写路径",
+                env::consts::OS,
+                env::consts::ARCH
+            )
+        });
+    };
+    let dir = local_llama_dir();
+    let archive = dir.join("llama.tar.gz");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let url = asset.url();
+    let sha = asset.expected_sha256();
+    fetch_and_verify(&url, &archive, asset.size, &sha)?;
     let archive_path = archive.to_string_lossy().to_string();
     let folder = format!("llama-{LLAMA_BUILD}");
     check_tar_members(&archive_path, |name| {
         name == folder || name.starts_with(&format!("{folder}/"))
     })?;
+    // 剥掉顶层 `llama-<build>/`，让 llama-server 和动态库直接落在 `<data_dir>/llama/`，与核心一致
     let status = std::process::Command::new("tar")
         .arg("-xzf")
         .arg(&archive)
+        .arg("--strip-components=1")
         .arg("-C")
-        .arg(local_llama_dir())
+        .arg(&dir)
         .status()
         .map_err(|e| format!("跑不了 tar：{e}"))?;
     let _ = fs::remove_file(&archive);
@@ -2896,10 +2929,9 @@ fn install_llama() -> Result<(), String> {
         return Err("解压 llama-server 失败".to_string());
     }
     #[cfg(unix)]
-    let server = llama_server_path();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let server = llama_server_path();
         let mut perms = fs::metadata(&server)
             .map_err(|e| e.to_string())?
             .permissions();
@@ -2928,92 +2960,50 @@ fn local_download_work() -> Result<(), String> {
             LOCAL_MODEL_SHA256,
         )?;
     }
-    if !llama_server_path().is_file() {
+    if !has_llama_server() {
         set_local_state("installing");
         install_llama()?;
     }
     Ok(())
 }
 
-const RELEASE_API: &str = "https://api.github.com/repos/Goway-Hui/ArchType/releases/latest";
+struct NshLexiconEnv;
 
-/// 万象词库目录与主文件。
+impl archtype_lexicon::Env for NshLexiconEnv {
+    fn data_dir(&self) -> String {
+        Config::data_dir()
+    }
+    fn get(&self, key: &str) -> String {
+        Config::get(key.to_string())
+    }
+    fn set(&self, key: &str, value: &str) -> bool {
+        Config::set(key.to_string(), value.to_string())
+    }
+    fn reload(&self) -> bool {
+        Config::restart_fcitx()
+    }
+}
+
+/// 万象词库目录与主文件（复用 `archtype-lexicon`）。
 fn wanxiang_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(format!("{}/dicts/wanxiang", Config::data_dir()))
+    std::path::PathBuf::from(archtype_lexicon::wanxiang_dir(&NshLexiconEnv))
 }
 
 fn wanxiang_lexicon_path() -> std::path::PathBuf {
-    wanxiang_dir().join("lexicon.tsv")
+    std::path::PathBuf::from(archtype_lexicon::wanxiang_lexicon(&NshLexiconEnv))
 }
 
 /// 万象词库包状态：None 没装；Some(版本号文字，"?" 表示 VERSION 缺失或读不了)。
 fn lexicon_pack_version() -> Option<String> {
-    if !wanxiang_lexicon_path().is_file() {
-        return None;
-    }
-    let version = fs::read_to_string(wanxiang_dir().join("VERSION"))
-        .map(|v| v.trim().to_string())
-        .unwrap_or_else(|_| "?".to_string());
-    Some(if version.is_empty() {
-        "?".to_string()
-    } else {
-        version
-    })
-}
-
-/// 版本号文字 → 数字元组（同旧版 parse_version）。
-fn version_tuple(text: &str) -> Vec<u64> {
-    let cleaned = text
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .split('-')
-        .next()
-        .unwrap_or("");
-    cleaned
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.parse::<u64>().ok())
-        .collect()
+    archtype_lexicon::pack_status(&NshLexiconEnv)
 }
 
 /// GitHub 最新发布里找万象词库资产：(文件名, 版本, 地址)。没有返回 None。
 fn latest_lexicon_asset() -> Option<(String, String, String)> {
-    let output = std::process::Command::new("curl")
-        .args([
-            "-sL",
-            "--max-time",
-            "20",
-            "-A",
-            &format!("ArchType/{}", Config::version()),
-            RELEASE_API,
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let data: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    let assets = data.get("assets")?.as_array()?;
-    let mut found: Vec<(Vec<u64>, String, String, String)> = Vec::new();
-    for asset in assets {
-        let name = asset.get("name")?.as_str()?.to_string();
-        let url = asset.get("browser_download_url")?.as_str()?.to_string();
-        // archtype-data-wanxiang-<版本>.tar.gz
-        let Some(rest) = name.strip_prefix("archtype-data-wanxiang-") else {
-            continue;
-        };
-        let Some(version) = rest.strip_suffix(".tar.gz") else {
-            continue;
-        };
-        if version.is_empty() || !version.starts_with(|c: char| c.is_ascii_digit()) {
-            continue;
-        }
-        found.push((version_tuple(version), version.to_string(), name, url));
-    }
-    found.sort();
-    found
-        .last()
-        .map(|(_, version, name, url)| (name.clone(), version.clone(), url.clone()))
+    let release = archtype_lexicon::fetch_release().ok()?;
+    let (name, url) = archtype_lexicon::latest_asset(&release).ok()?;
+    let version = archtype_lexicon::pack_version(&name)?;
+    Some((name, version, url))
 }
 
 /// 万象词库下载状态。
@@ -3031,49 +3021,23 @@ fn set_lexicon_state(state: &str) {
     }
 }
 
-/// 后台线程：找资产 → 下载（带 SHA256SUMS 校验）→ 安装校验 → 换入。
+/// 后台线程：找资产 → 下载（带 SHA256SUMS 校验与进度）→ 委托 `archtype-lexicon` 安装换入。
 fn lexicon_download_work() -> Result<String, String> {
     use std::io::{Read, Write};
-    let Some((name, version, url)) = latest_lexicon_asset() else {
-        return Err("发布页上没有万象词库包".to_string());
-    };
+    let release = archtype_lexicon::fetch_release()?;
+    let (name, url) = archtype_lexicon::latest_asset(&release)?;
+    let version =
+        archtype_lexicon::pack_version(&name).ok_or_else(|| "词库包版本号无效".to_string())?;
     let cache = format!("{}/updates/lexicon", Config::data_dir());
     fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let dest = format!("{cache}/{name}");
     let part = format!("{dest}.part");
 
-    // SHA256SUMS 里这个文件的校验值
-    let sums_url = latest_sha256_sums_url()?;
-    let sums_output = std::process::Command::new("curl")
-        .args([
-            "-sL",
-            "--max-time",
-            "20",
-            "-A",
-            &format!("ArchType/{}", Config::version()),
-            &sums_url,
-        ])
-        .output()
-        .map_err(|e| format!("跑不了 curl：{e}"))?;
-    if !sums_output.status.success() {
-        return Err("下不了 SHA256SUMS，暂不安装".to_string());
-    }
-    let sums_text = String::from_utf8_lossy(&sums_output.stdout);
-    let mut expected = String::new();
-    for line in sums_text.lines() {
-        let mut fields = line.trim().splitn(2, ' ');
-        let (Some(digest), Some(file)) = (fields.next(), fields.next()) else {
-            continue;
-        };
-        let file = file.trim().trim_start_matches('*');
-        if file == name {
-            expected = digest.to_lowercase();
-            break;
-        }
-    }
-    if expected.is_empty() {
-        return Err(format!("SHA256SUMS 里没有 {name}，不安装"));
-    }
+    // SHA256SUMS 里这个文件的校验值（复用 archtype-lexicon + archtype-net）
+    let sums_url = archtype_lexicon::sums_url(&release)?;
+    let sums_text = archtype_net::fetch(&sums_url)?;
+    let expected = archtype_net::expected_digest(&sums_text, &name)
+        .ok_or_else(|| format!("SHA256SUMS 里没有 {name}，不安装"))?;
 
     // 下载到 .part（续传），边下边算 SHA256
     set_lexicon_state("downloading");
@@ -3157,183 +3121,11 @@ fn lexicon_download_work() -> Result<String, String> {
     }
     fs::rename(&part, &dest).map_err(|e| e.to_string())?;
 
-    // 安装：解到临时目录，检查好再换入（同旧版 install_lexicon_pack）
+    // 安装：复用 archtype-lexicon 的白名单校验、词条数检查和原子换入
     set_lexicon_state("installing");
-    install_lexicon_pack(&dest)?;
+    archtype_lexicon::install_pack(&NshLexiconEnv, &dest)?;
     let _ = fs::remove_file(&dest);
     Ok(version)
-}
-
-/// SHA256SUMS 资产的地址（与词库包同属最新发布）。
-fn latest_sha256_sums_url() -> Result<String, String> {
-    let output = std::process::Command::new("curl")
-        .args([
-            "-sL",
-            "--max-time",
-            "20",
-            "-A",
-            &format!("ArchType/{}", Config::version()),
-            RELEASE_API,
-        ])
-        .output()
-        .map_err(|e| format!("跑不了 curl：{e}"))?;
-    if !output.status.success() {
-        return Err("下不了发布信息".to_string());
-    }
-    let data: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .ok()
-        .ok_or("看不懂发布信息")?;
-    for asset in data
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-    {
-        if asset.get("name").and_then(|v| v.as_str()) == Some("SHA256SUMS") {
-            return Ok(asset
-                .get("browser_download_url")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string());
-        }
-    }
-    Err("发布页缺少 SHA256SUMS，暂不安装".to_string())
-}
-
-/// 安装词库包：只认 lexicon.tsv / LICENSE / SOURCE.txt / VERSION 四个普通文件，
-/// lexicon.tsv 至少 10 万条才换入；旧目录连同词库快照一起删掉。返回装好的版本。
-fn install_lexicon_pack(tarball: &str) -> Result<String, String> {
-    const PACK_FILES: [&str; 4] = ["lexicon.tsv", "LICENSE", "SOURCE.txt", "VERSION"];
-    const PACK_MIN: usize = 100_000;
-    let folder = wanxiang_dir();
-    let parent = folder.parent().ok_or("路径不对")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let staging = wanxiang_dir().with_extension("new");
-    let _ = fs::remove_dir_all(&staging);
-    fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    // 先看成员再解包：`../` 或链接会在 read_dir 校验之前就写到 staging 外面
-    check_tar_members(tarball, |name| PACK_FILES.contains(&name))?;
-    let status = std::process::Command::new("tar")
-        .arg("-xzf")
-        .arg(tarball)
-        .arg("-C")
-        .arg(&staging)
-        .status()
-        .map_err(|e| format!("跑不了 tar：{e}"))?;
-    if !status.success() {
-        let _ = fs::remove_dir_all(&staging);
-        return Err("解压词库包失败".to_string());
-    }
-    // 只保留认识的文件，别的一律不要（目录、链接、../ 之类直接拒绝）
-    for entry in fs::read_dir(&staging).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let file_name = entry.file_name().to_string_lossy().to_string();
-        if !PACK_FILES.contains(&file_name.as_str()) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(format!("词库包里有不认识的文件 {file_name}，不安装"));
-        }
-    }
-    let lexicon = staging.join("lexicon.tsv");
-    if !lexicon.is_file() {
-        let _ = fs::remove_dir_all(&staging);
-        return Err("词库包里没有 lexicon.tsv，不安装".to_string());
-    }
-    let text = fs::read_to_string(&lexicon).map_err(|e| e.to_string())?;
-    let mut count = 0;
-    for line in text.lines() {
-        if line.starts_with('#') || line.trim().is_empty() {
-            continue;
-        }
-        if line.split('\t').count() < 2 {
-            let _ = fs::remove_dir_all(&staging);
-            return Err("lexicon.tsv 格式不对（应为 拼音<TAB>词<TAB>频次），不安装".to_string());
-        }
-        count += 1;
-    }
-    if count < PACK_MIN {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(format!("lexicon.tsv 只有 {count} 条，像是不完整，不安装"));
-    }
-    // 换入：旧的挪到 .old，删掉（旧版还删词库快照 lexicon.tsv.wcache）
-    let old = wanxiang_dir().with_extension("old");
-    let _ = fs::remove_dir_all(&old);
-    if folder.exists() {
-        fs::rename(&folder, &old).map_err(|e| e.to_string())?;
-    }
-    fs::rename(&staging, &folder).map_err(|e| e.to_string())?;
-    let _ = fs::remove_dir_all(&old);
-    lexicon_pack_version().ok_or_else(|| "装好了但读不到版本".to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // 微信输入法的模型:zip 里取出、裸文件直通、坏文件拒绝。
-    #[test]
-    fn reads_nnlm_from_zip_and_file() {
-        let model = {
-            let mut bytes = vec![1u8];
-            bytes.extend(std::iter::repeat_n(0u8, 63));
-            bytes
-        };
-        // 裸模型文件
-        assert_eq!(nnlm_model_bytes(&model).unwrap(), model);
-        // WTNN 也认
-        let mut wtnn = b"WTNN".to_vec();
-        wtnn.extend(std::iter::repeat_n(0u8, 60));
-        assert_eq!(nnlm_model_bytes(&wtnn).unwrap(), wtnn);
-
-        // zip 里带 WeType.app/Contents/Resources/nlrgpt2_nnlm.bin
-        let mut zip_bytes = Vec::new();
-        {
-            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            writer
-                .start_file("WeType.app/Contents/Resources/nlrgpt2_nnlm.bin", options)
-                .unwrap();
-            use std::io::Write;
-            writer.write_all(&model).unwrap();
-            writer.finish().unwrap();
-        }
-        assert_eq!(nnlm_model_bytes(&zip_bytes).unwrap(), model);
-
-        // 坏文件:长度不够、空、包里没有模型
-        assert!(nnlm_model_bytes(&[9, 9, 9]).is_err());
-        assert!(nnlm_model_bytes(&[]).is_err());
-        assert!(nnlm_model_bytes(b"PK\x03\x04not-a-zip").is_err());
-    }
-
-    #[test]
-    fn compares_versions() {
-        assert!(newer_version("0.6.1", "0.6.0"));
-        assert!(newer_version("0.7.0", "0.6.9"));
-        assert!(!newer_version("0.6.0", "0.6.0"));
-        assert!(!newer_version("0.5.9", "0.6.0"));
-    }
-
-    #[test]
-    fn strips_thinking_blocks() {
-        assert_eq!(strip_think("你好"), "你好");
-        assert_eq!(strip_think("<think >思考</think >你好"), "你好");
-        assert_eq!(strip_think("你好<think 思考"), "你好");
-    }
-
-    #[test]
-    fn maps_language_names() {
-        assert_eq!(language_english("ja"), "Japanese");
-        assert_eq!(language_chinese("ja"), "日语");
-        assert_eq!(language_chinese("xx"), "英语");
-    }
-
-    #[test]
-    fn builds_index_prompt() {
-        let prompt = index_prompt("你好", "ja", false);
-        assert!(prompt.contains("日语"));
-        assert!(prompt.contains("你好"));
-        assert!(prompt.contains("随意"));
-    }
 }
 
 /// 拼音词库缓存（读入内存后查词快速）
@@ -3342,10 +3134,10 @@ static LEXICON_DATA: LazyLock<Mutex<Option<std::sync::Arc<String>>>> =
 
 /// 懒加载词库：尝试候选路径直到找到。命中缓存时返回共享引用，不复制整份词库。
 fn load_lexicon() -> Option<std::sync::Arc<String>> {
-    if let Ok(cache) = LEXICON_DATA.lock() {
-        if let Some(data) = cache.as_ref() {
-            return Some(data.clone());
-        }
+    if let Ok(cache) = LEXICON_DATA.lock()
+        && let Some(data) = cache.as_ref()
+    {
+        return Some(data.clone());
     }
     let candidates = [
         std::env::var("ARCHTYPE_LEXICON")
@@ -3354,15 +3146,13 @@ fn load_lexicon() -> Option<std::sync::Arc<String>> {
         Some(format!("{}/lexicon.tsv", Config::data_dir())),
         Some("/usr/share/archtype/lexicon.tsv".to_string()),
     ];
-    for path_opt in candidates.iter() {
-        if let Some(path) = path_opt {
-            if let Ok(text) = fs::read_to_string(path) {
-                let data = std::sync::Arc::new(text);
-                if let Ok(mut cache) = LEXICON_DATA.lock() {
-                    *cache = Some(data.clone());
-                }
-                return Some(data);
+    for path in candidates.iter().flatten() {
+        if let Ok(text) = fs::read_to_string(path) {
+            let data = std::sync::Arc::new(text);
+            if let Ok(mut cache) = LEXICON_DATA.lock() {
+                *cache = Some(data.clone());
             }
+            return Some(data);
         }
     }
     None
@@ -3408,4 +3198,127 @@ pub fn pinyin_guess(word: String) -> String {
         }
     }
     readings.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 微信输入法的模型:zip 里取出、裸文件直通、坏文件拒绝。
+    #[test]
+    fn reads_nnlm_from_zip_and_file() {
+        let model = {
+            let mut bytes = vec![1u8];
+            bytes.extend(std::iter::repeat_n(0u8, 63));
+            bytes
+        };
+        // 裸模型文件
+        assert_eq!(nnlm_model_bytes(&model).unwrap(), model);
+        // WTNN 也认
+        let mut wtnn = b"WTNN".to_vec();
+        wtnn.extend(std::iter::repeat_n(0u8, 60));
+        assert_eq!(nnlm_model_bytes(&wtnn).unwrap(), wtnn);
+
+        // zip 里带 WeType.app/Contents/Resources/nlrgpt2_nnlm.bin
+        let mut zip_bytes = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer
+                .start_file("WeType.app/Contents/Resources/nlrgpt2_nnlm.bin", options)
+                .unwrap();
+            use std::io::Write;
+            writer.write_all(&model).unwrap();
+            writer.finish().unwrap();
+        }
+        assert_eq!(nnlm_model_bytes(&zip_bytes).unwrap(), model);
+
+        // 坏文件:长度不够、空、包里没有模型
+        assert!(nnlm_model_bytes(&[9, 9, 9]).is_err());
+        assert!(nnlm_model_bytes(&[]).is_err());
+        assert!(nnlm_model_bytes(b"PK\x03\x04not-a-zip").is_err());
+    }
+
+    #[test]
+    fn llama_asset_matches_os_and_arch() {
+        let lx = llama_asset_for("linux", "x86_64", false).expect("linux x64");
+        assert_eq!(lx.platform, "ubuntu-x64");
+        assert!(lx.url().ends_with("llama-b12110-bin-ubuntu-x64.tar.gz"));
+
+        let la = llama_asset_for("linux", "aarch64", false).expect("linux arm64");
+        assert_eq!(la.platform, "ubuntu-arm64");
+
+        let ma = llama_asset_for("macos", "aarch64", false).expect("macos arm64");
+        assert_eq!(ma.platform, "macos-arm64");
+
+        let mx = llama_asset_for("macos", "x86_64", false).expect("macos x64");
+        assert_eq!(mx.platform, "macos-x64");
+
+        assert!(llama_asset_for("linux", "x86_64", true).is_none());
+        assert!(llama_asset_for("windows", "x86_64", false).is_none());
+    }
+
+    #[test]
+    fn ini_respects_sections_and_escaping() {
+        let dir = std::env::temp_dir().join(format!("archtype-nsh-ini-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("archtype.conf");
+        let path_str = path.to_string_lossy().to_string();
+        fs::write(
+            &path,
+            "PageSize=5\nLexicon=\"/Users/me/词库 \\\"新\\\"\\\\v2.tsv\"\n\n[Hotkey]\nPageSize=4\nTraditional=True\n",
+        )
+        .unwrap();
+
+        assert_eq!(get_key(&path_str, "PageSize"), "5");
+        assert_eq!(get_key(&path_str, "Traditional"), "");
+        assert_eq!(
+            get_key(&path_str, "Lexicon"),
+            "/Users/me/词库 \"新\"\\v2.tsv"
+        );
+
+        assert!(set_key(&path_str, "Traditional", "False"));
+        assert!(set_key(&path_str, "Lexicon", "/tmp/a \"b\"\\c.tsv"));
+        assert_eq!(get_key(&path_str, "Traditional"), "False");
+        assert_eq!(get_key(&path_str, "Lexicon"), "/tmp/a \"b\"\\c.tsv");
+
+        let raw = fs::read_to_string(&path).unwrap();
+        let trad_pos = raw.find("Traditional=False").unwrap();
+        let section_pos = raw.find("[Hotkey]").unwrap();
+        assert!(trad_pos < section_pos, "新键必须写在 [Hotkey] 分组之前");
+        assert!(raw.contains("[Hotkey]\nPageSize=4\nTraditional=True"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compares_versions() {
+        assert!(newer_version("0.6.1", "0.6.0"));
+        assert!(newer_version("0.7.0", "0.6.9"));
+        assert!(!newer_version("0.6.0", "0.6.0"));
+        assert!(!newer_version("0.5.9", "0.6.0"));
+    }
+
+    #[test]
+    fn strips_thinking_blocks() {
+        assert_eq!(strip_think("你好"), "你好");
+        assert_eq!(strip_think("<think >思考</think >你好"), "你好");
+        assert_eq!(strip_think("你好<think 思考"), "你好");
+    }
+
+    #[test]
+    fn maps_language_names() {
+        assert_eq!(language_english("ja"), "Japanese");
+        assert_eq!(language_chinese("ja"), "日语");
+        assert_eq!(language_chinese("xx"), "英语");
+    }
+
+    #[test]
+    fn builds_index_prompt() {
+        let prompt = index_prompt("你好", "ja", false);
+        assert!(prompt.contains("日语"));
+        assert!(prompt.contains("你好"));
+        assert!(prompt.contains("随意"));
+    }
 }

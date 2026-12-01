@@ -174,10 +174,7 @@ fn draw_page(page: &Page) {
     if let Some(aux) = &page.aux_bottom {
         draw_aux(
             aux,
-            NSPoint::new(
-                PADDING_X,
-                frame.size.1 - frame.row_height + PADDING_Y,
-            ),
+            NSPoint::new(PADDING_X, frame.size.1 - frame.row_height + PADDING_Y),
             &label_attrs,
         );
     }
@@ -193,8 +190,12 @@ fn draw_page(page: &Page) {
         let selected = page.cursor == Some(i);
         if selected {
             NSColor::selectedContentBackgroundColor().setFill();
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(row, RADIUS - 2.0, RADIUS - 2.0)
-                .fill();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                row,
+                RADIUS - 2.0,
+                RADIUS - 2.0,
+            )
+            .fill();
         }
 
         let number = format!("{}.", i + 1);
@@ -236,10 +237,7 @@ fn draw_page(page: &Page) {
                 let comment_width = text_size(comment, comment_attrs).width;
                 draw_aux(
                     comment,
-                    NSPoint::new(
-                        left + width - comment_width,
-                        top + page.font_size * 0.15,
-                    ),
+                    NSPoint::new(left + width - comment_width, top + page.font_size * 0.15),
                     comment_attrs,
                 );
             }

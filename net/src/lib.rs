@@ -1,6 +1,9 @@
-//! 最小的下载与校验工具（curl + SHA256SUMS）：命令行、macOS 外壳和设置界面共用。
+//! 最小的下载与校验工具（curl + SHA256SUMS）及共享 INI 读写：命令行、外壳和设置界面共用。
+
+pub mod ini;
 
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::process::Command;
 
 /// 下载到 path（先写 .part）。失败返回原因。
@@ -50,9 +53,10 @@ pub fn fetch(url: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
+const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
 /// 最新发布版的版本号（不带 v），只用网页：`releases/latest` 会跳到 `/releases/tag/vX.Y.Z`。
 /// 不查 GitHub 接口，接口限流（403/429）也不影响检查更新。
-/// 设置界面有一份同样的解析（settings-nsh/src/lib.rs 的 latest_tag_via_web），改这里时两处一起改。
 pub fn latest_release_tag() -> Option<String> {
     let output = Command::new("curl")
         .args([
@@ -63,7 +67,7 @@ pub fn latest_release_tag() -> Option<String> {
             "-A",
             &format!("ArchType/{}", env!("CARGO_PKG_VERSION")),
             "-o",
-            "/dev/null",
+            NULL_DEVICE,
             "-w",
             "%{url_effective}",
             "https://github.com/Goway-Hui/ArchType/releases/latest",
@@ -91,17 +95,25 @@ pub fn expected_digest(sums: &str, name: &str) -> Option<String> {
             continue;
         };
         let file = file.trim_start_matches('*');
-        if file == name && digest.len() == 64 {
+        if file == name && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Some(digest.to_lowercase());
         }
     }
     None
 }
 
+/// 流式计算文件 SHA256（大文件不占整块内存）。
 pub fn sha256(path: &str) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
     let mut hasher = Sha256::new();
-    hasher.update(&bytes);
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
     Ok(format!("{:x}", hasher.finalize()))
 }
 

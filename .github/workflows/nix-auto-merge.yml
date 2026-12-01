@@ -13,7 +13,9 @@ permissions:
 
 jobs:
   merge:
-    if: startsWith(github.head_ref, 'bot/nix-follow-')
+    if: >-
+      startsWith(github.head_ref, 'bot/nix-follow-') &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - name: 合并 Nix 跟版 PR

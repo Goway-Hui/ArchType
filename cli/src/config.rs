@@ -57,18 +57,7 @@ pub fn get(key: &str) -> String {
 }
 
 pub fn get_key(path: &str, key: &str) -> String {
-    for line in read(path).lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
-            continue;
-        }
-        if let Some((name, value)) = trimmed.split_once('=') {
-            if name.trim() == key {
-                return value.trim().to_string();
-            }
-        }
-    }
-    String::new()
+    archtype_net::ini::get_key_in_file(std::path::Path::new(path), key)
 }
 
 pub fn set(key: &str, value: &str) -> bool {
@@ -76,28 +65,7 @@ pub fn set(key: &str, value: &str) -> bool {
 }
 
 pub fn set_key(path: &str, key: &str, value: &str) -> bool {
-    let text = read(path);
-    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let mut found = false;
-    for line in &mut lines {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
-            continue;
-        }
-        if let Some((name, _)) = trimmed.split_once('=') {
-            if name.trim() == key {
-                *line = format!("{key}={value}");
-                found = true;
-                break;
-            }
-        }
-    }
-    if !found {
-        lines.push(format!("{key}={value}"));
-    }
-    let mut out = lines.join("\n");
-    out.push('\n');
-    atomic_write(path, &out)
+    archtype_net::ini::set_key_in_file(std::path::Path::new(path), key, value)
 }
 
 pub fn classicui_get(key: &str) -> String {
@@ -147,17 +115,7 @@ pub fn json_set(path: &str, key: &str, value: &str) -> bool {
 }
 
 pub fn atomic_write(path: &str, text: &str) -> bool {
-    // 全新安装时目标目录（~/.config/archtype、~/.local/share/archtype）可能还不存在
-    ensure_parent(path);
-    let temporary = format!("{path}.tmp");
-    if std::fs::write(&temporary, text).is_err() {
-        return false;
-    }
-    if std::fs::rename(&temporary, path).is_err() {
-        let _ = std::fs::remove_file(&temporary);
-        return false;
-    }
-    true
+    archtype_net::ini::atomic_write(std::path::Path::new(path), text)
 }
 
 pub fn ensure_parent(path: &str) -> bool {

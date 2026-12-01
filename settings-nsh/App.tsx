@@ -505,7 +505,7 @@ function App() {
   })();
   const current = signal(startPage);
 
-  const layout = signal(Config.get("CandidateLayout") || "Vertical");
+  const layout = signal(Config.get("CandidateLayout") || "Horizontal");
   const pageSize = signal(Number(Config.get("PageSize") || "9"));
   const theme = signal(Config.stateGet("theme") || "system");
   const blue = signal(
@@ -707,6 +707,7 @@ function App() {
   });
 
   const shuangpinShowKeys = signal(boolOf(Config.get("ShuangpinShowKeys"), false));
+  const shuangpinAbbrev = signal(boolOf(Config.get("ShuangpinAbbrev"), true));
   const wubiAutoCommit = signal(boolOf(Config.get("WubiAutoCommit"), true));
   const wubiHint = signal(boolOf(Config.get("WubiHint"), true));
   const initialMode = signal(Config.get("InitialMode") || "Chinese");
@@ -1555,6 +1556,15 @@ function App() {
                         onChange={(on) => {
                           shuangpinShowKeys.set(on);
                           save("ShuangpinShowKeys", on ? "True" : "False");
+                        }}
+                      />
+                    </Row>
+                    <Row title="双拼简拼" subtitle="全打声母键时也当简拼（如 sm → 什么）">
+                      <Toggle
+                        checked={shuangpinAbbrev()}
+                        onChange={(on) => {
+                          shuangpinAbbrev.set(on);
+                          save("ShuangpinAbbrev", on ? "True" : "False");
                         }}
                       />
                     </Row>

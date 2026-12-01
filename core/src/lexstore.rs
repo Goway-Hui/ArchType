@@ -92,6 +92,7 @@ unsafe impl Sync for Blob {}
 
 impl Blob {
     /// 复制一份字节（测试、读不了映射的平台用）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn from_bytes(data: &[u8]) -> Blob {
         let mut heap = vec![0u64; data.len().div_ceil(8)];
         // 安全：heap 至少 data.len() 字节

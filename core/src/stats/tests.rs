@@ -479,3 +479,22 @@ fn macos_presses_count_every_time() {
     let document = saved(&mut recorder, &path, now);
     assert_eq!(document.days[&local_day(now)].keys["KeyA"], 2);
 }
+
+#[test]
+fn windows_vk_codes_map_to_w3c_ids() {
+    let path = temp_path("windows");
+    let now = local_ms(2026, 11, 14, 10, 0, 0);
+    let mut recorder = recorder(&path, now);
+    // Win32 VK_A = 0x41, VK_SPACE = 0x20, VK_OEM_1 (;) = 0xBA, VK_RSHIFT = 0xA1
+    recorder.key(2, 0x41, true, 0, now);
+    recorder.key(2, 0x20, true, 0, now + 1);
+    recorder.key(2, 0xba, true, 0, now + 2);
+    recorder.key(2, 0xa1, true, 0, now + 3);
+    recorder.key(2, 0x41, false, 0, now + 4); // 松开不重复计
+    let document = saved(&mut recorder, &path, now);
+    let keys = &document.days[&local_day(now)].keys;
+    assert_eq!(keys["KeyA"], 1);
+    assert_eq!(keys["Space"], 1);
+    assert_eq!(keys["Semicolon"], 1);
+    assert_eq!(keys["ShiftRight"], 1);
+}

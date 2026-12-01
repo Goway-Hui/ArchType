@@ -709,8 +709,8 @@ int archtype_stats_set_enabled(ArchtypeStats *stats, int enabled);
 int archtype_stats_enabled(const ArchtypeStats *stats);
 
 /* 一次物理按键。platform：0 = X11/fcitx5（code 是 XKB 键码，松开也要传，用来认长按），
- * 1 = macOS（NSEvent.keyCode，只传按下，自动重复外壳自己挡掉）。down 非 0 表示按下。
- * 关着、密码框、热力图上没有的键不算。返回 0 成功，-1 参数为 NULL。 */
+ * 1 = macOS（NSEvent.keyCode，只传按下），2 = Windows（Win32 VK_*，只传按下；自动重复外壳自己挡掉）。
+ * down 非 0 表示按下。关着、密码框、热力图上没有的键不算。返回 0 成功，-1 参数为 NULL。 */
 int archtype_stats_key(ArchtypeStats *stats, int platform, unsigned int code, int down,
                       unsigned int flags, int64_t now_ms);
 

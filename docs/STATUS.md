@@ -3,8 +3,8 @@
 这份文档把最初目标逐条对照代码，标明**哪些真做了、哪些是占位、哪些没做成**。
 写它的目的不是美化进度，而是让你清楚现在拿到的是什么。
 
-一句话：文字输入的引擎是完整的、在真实词库上验证过；
-**词库/语言模型的二进制格式解析没有做成**，排序里的神经网络重排和 MixRank 只是接口。
+一句话：文字输入的引擎是完整的、在真实词库上验证过，并自带开源语料训练的词级模型 `words.lm` 与字级神经语言模型 `nnlm.bin`；
+**WeType 二进制词库/语言模型格式解析没有做成**，排序仍为线性重排 + NNLM 重排（尚未落地独立的非线性 MixRank 融合）。
 
 ## 目标逐条对照
 
@@ -14,8 +14,9 @@
 | 解析 `lmcnmac` 语言模型并导出 | ❌ **未完成** | LM 的 key 是「上下文 + 候选词拼接后反转」再哈希，无法枚举；就算能读也不能导出成可用的 n-gram |
 | 音节图 | ✅ 完成 | `core/src/graph.rs`，支持全拼、简拼、隔音符、儿化 |
 | 束搜索 | ✅ 完成 | `core/src/beam.rs`，可配置束宽/扩展数/未登录惩罚 |
-| 频次 + LM + 覆盖率打分 | ✅ 完成 | `core/src/beam.rs` 的路径打分 + `core/src/lm.rs`（bigram TSV、ARPA 两种） |
-| LTR 重排 | 🟡 **线性版** | `core/src/rank.rs`：23 维特征 + 可训练线性权重 + `LtrModel` 接口。没有神经网络模型，`head_word_nnlm` 恒为 0 |
+| 频次 + LM + 覆盖率打分 | ✅ 完成 | `core/src/beam.rs` 的路径打分 + `core/src/lm.rs` / `core/src/wordlm.rs`（自带 LCCC + 中文维基 400 万搭配 `words.lm`，另支持 bigram TSV / ARPA） |
+| 神经网络整句重排（NNLM） | ✅ 完成 | `core/src/nnlm.rs`：纯 Rust 3 层 GPT-2 推理（支持自训 `WTNN` 与本机导入微信 `nlrgpt2_nnlm.bin`），填充 `head_word_nnlm`（日常整句 top1 90.6% → 94.2%） |
+| LTR 重排 | 🟡 **线性版** | `core/src/rank.rs`：23 维特征 + 可训练线性权重 + `LtrModel` 接口；尚未引入树模型等非线性重排 |
 | MixRank 融合 | ❌ **未实现** | WeType 的 MixRank 是 NNLM + LM + LR 三路融合；我们只有 `path.score + rank_score` 的线性加权，没有独立实现 |
 | 蒸馏对齐排序 | ❌ **未做** | 训练器 `archtype-train` 能从标注数据拟合权重，但没有教师模型的输出可供蒸馏 |
 | Windows 输入法（TSF） | 🟡 **功能齐、待真机** | `win-rs/`：COM DLL + 注册表 + 激活 + 键事件 + composition（编辑区）+ 候选窗口（GDI 自绘，含互译/工具栏/表情的共享 Page）+ 语音（激活时与全局钩子）+ 统计 + 配置热重载 + `--mode` + 词库包；MSI（x64 + x86 DLL、设置界面、COM/CTF 双视图）。CI：编译、自检、注册/卸载、MSI 安装/卸载。密码框判定（`GUID_PROP_INPUTSCOPE`/`IS_PASSWORD`）、更新检查/安装（MSI）也已接。没做：真机交互验收 |
@@ -39,7 +40,7 @@
 | 计算器 | ✅ 全拼 | v 开头打算式（v1+2*3 → 7）；只打一个数出大写金额（v100 → 壹佰元整） |
 | 双拼（7 种方案） | ✅ 可选方案 | 每种方案全音节往返一致、和 rime 方案文件对照 |
 | 英文 / 未登录串 | ✅ | 保留原始大小写；加载英文词表后按词表写法（github → GitHub）；本身是拼音的（fan）排第 6 |
-| 简繁转换 | 🟡 字符级 | 不处理「发/髮」这类词组歧义 |
+| 简繁转换 | ✅ 词组级 | `core/src/convert.rs`：基于 OpenCC 字符表与 STPhrases 词组表最长匹配优先，可区分「头发/頭髮」「皇后/皇后」等词组歧义 |
 | 标点 / 符号 | ✅ | 57 个符号，在表情面板里按拼音或中文名检索 |
 | Emoji | ✅ | 打字时推荐（第三个候选）、Super+. 表情面板（拼音/英文搜索，最近用过的排前）；1870 个，数据来自 Unicode CLDR |
 | 用户词库 / 自动学习 | ✅ | 选够 3 次自动入库 |
@@ -49,23 +50,22 @@
 
 ## 排序特征的真实填充情况
 
-23 个特征里**只有 13 个有数据来源**：
+23 个特征里已有 **15 个有数据来源**（较早期新增了 `head_word_nnlm`、`history_hot_val`、`typo`）：
 
 | 有值 | 来源 |
 |---|---|
 | `kind` | 分词数量 |
 | `prob` | 路径分数归一 |
 | `coverage_score` | 音节图覆盖 |
-| `lm_score_with_previous_txt` | 二元 LM |
+| `lm_score_with_previous_txt` | 二元 LM（`words.lm` / 用户搭配） |
 | `full_jianpin` / `ltr_valid` | 路径/排序器状态 |
-| `history_count` / `history_use_count` / `history_time_diff` | 选词历史 |
+| `history_count` / `history_use_count` / `history_time_diff` / `history_hot_val` | 选词历史与 30 天半衰期热度 |
 | `with_context` / `context_bigram_score` | 光标前文本 |
-| `typo_count` | 路径上的纠错次数 |
+| `typo` / `typo_count` | 路径上的纠错标志与次数 |
 | `prefix_completion` | 补全的字母数（最多 3） |
+| `head_word_nnlm` | 3 层字级 GPT-2 整句重排（`nnlm.bin`） |
 
-恒为 0 的 10 个：`complete_count`、`user_word_rollback_score`、`head_word_nnlm`、`hot_val_conf`、`user_tail_conf`、`context_flag`、`other_completion`、`typo`、`force_emit`、`history_hot_val`。
-
-它们要么需要神经网络模型（`head_word_nnlm`），要么需要官方那种热度数据（`hot_val_conf`），我们没有数据源。
+仍恒为 0 的特征：`complete_count`、`user_word_rollback_score`、`hot_val_conf`、`user_tail_conf`、`context_flag`、`other_completion`、`force_emit`（主要对应官方热度数据等尚无公开数据源的维度）。
 
 ## 已验证 / 未验证
 
@@ -92,7 +92,7 @@
 
 按投入产出排序：
 
-1. **真实语言模型**（ARPA 或训练好的 bigram）。这是排序质量的最大变量，也是上下文消歧的前提
-2. **神经网络重排**（`head_word_nnlm`）。WeType 用 TFLite 跑 NNLM，我们要么训一个小模型，要么接 llama.cpp 之类的推理
-3. **MixRank 融合**。有了 1 和 2 之后，三路融合才有意义
-4. **词库数据**。WeType 的原库解不出来，只能用开源词库（目前 rime-ice 效果已经不错）
+1. **排序结构化与 MixRank 融合**。把散落的候选位置补丁收拢为显式分层，并在现有 `words.lm` + `nnlm.bin` 基础上引入非线性重排/融合
+2. **多平台实机验收与一致性收敛**。补齐 Linux / macOS / Windows（TSF）真实应用交互验证，降低跨端重复维护成本
+3. **离线语音纯开源替代**。当前默认下载腾讯 CDN 的闭源 `wtlocal` 模型，长期需提供纯开源可分发的默认离线 ASR 后端
+4. **词库数据持续演进**。WeType 原库无法直接导出，继续通过开源词库（rime-ice / 万象）与语料词频迭代

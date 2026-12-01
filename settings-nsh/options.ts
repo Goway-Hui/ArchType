@@ -3,8 +3,8 @@
 import { Config } from "archtype/native";
 
 export const layoutItems = [
-  { value: "Vertical", title: "竖排" },
   { value: "Horizontal", title: "横排" },
+  { value: "Vertical", title: "竖排" },
 ];
 
 export const voiceKeyItems = [

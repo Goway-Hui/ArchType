@@ -59,6 +59,7 @@ pub use crate::lexicon::{
     FuzzyLexicon, LexEntry, Lexicon, MemoryLexicon, SyllableKey, UserLexicon,
 };
 pub use crate::lm::{ArpaLm, BigramLm, LanguageModel};
+pub use crate::postprocess::{candidate_tier, CandidateTier};
 pub use crate::rank::{
     Feature, FeatureWeights, LinearRanker, LtrModel, Ranker, FEATURE_COUNT, FEATURE_NAMES,
 };
@@ -79,6 +80,13 @@ pub struct Candidate {
     /// 整句候选等于输入长度；句首词候选（长句先选「你好」，剩下的接着打）更短，
     /// 前端上屏后应把剩余部分留在输入框里继续转换。
     pub consumed: usize,
+}
+
+impl Candidate {
+    /// 这个候选所属的显式分层（精确 / 补全 / 简拼 / 模糊音兜底 / 纠错 / 兜底原串）。
+    pub fn tier(&self) -> CandidateTier {
+        candidate_tier(self)
+    }
 }
 
 /// 候选内的一个分词。
@@ -1312,7 +1320,7 @@ impl Engine {
             }
             // 翻不了（不是双拼）：只给原始串
             let mut result = Vec::new();
-            self.append_raw_candidate(display, &mut result);
+            self.append_raw_candidate(display, None, &mut result);
             for c in &mut result {
                 c.consumed = raw.len();
             }
@@ -1437,14 +1445,22 @@ impl Engine {
     ) -> Result<Vec<Candidate>> {
         let display = raw.trim();
         let normalized = display.to_ascii_lowercase();
-        let mut result = match found {
-            Some(found) => found,
-            None => self.query_plain(&normalized, completion, at_ms)?,
+        let (mut result, mut graphs) = match found {
+            Some(found) => (found, None),
+            None => {
+                self.run_query_with_graphs(&normalized, at_ms, self.config.fuzzy, completion)?
+            }
         };
 
         postprocess::stabilize_input(&mut result, &normalized);
         self.promote_custom(&mut result);
-        self.append_raw_candidate(raw_display.unwrap_or(display), &mut result);
+        // 普通全拼（未传 raw_display）可直接复用已建好的全拼图判断精确可读性，省一次建图
+        let known_plain = if raw_display.is_none() && !self.config.shuangpin {
+            graphs.as_ref().map(|g| g.full.has_exact_path())
+        } else {
+            None
+        };
+        self.append_raw_candidate(raw_display.unwrap_or(display), known_plain, &mut result);
         let english_only = drop_forced_chinese(&mut result);
         if self.config.traditional {
             self.apply_traditional(&mut result);
@@ -1456,9 +1472,15 @@ impl Engine {
             // 打的是英文词（iphone、hello）：硬解出来的中文都去掉了，也不补句首词
             return Ok(result);
         }
+        if (self.config.prefix_candidates > 0 || self.config.more_candidates) && graphs.is_none() {
+            graphs = self.build_query_graphs(&normalized, completion);
+        }
         if self.config.prefix_candidates > 0 {
             let leading = raw.len() - raw.trim_start().len();
-            let mut prefix = self.prefix_candidates(&normalized)?;
+            let mut prefix = match graphs.as_mut() {
+                Some(g) => self.prefix_candidates_with_graphs(g, completion)?,
+                None => Vec::new(),
+            };
             let _ = prefix_on_syllable_boundaries(&result, &normalized, &mut prefix);
             for candidate in &mut prefix {
                 candidate.consumed = leading + letters_to_bytes(display, candidate.consumed);
@@ -1479,20 +1501,17 @@ impl Engine {
             compose_candidates(&mut result, prefix, self.config.max_candidates.max(1));
         }
         if self.config.more_candidates {
-            self.append_more_candidates(raw, display, &normalized, completion, &mut result)?;
+            if let Some(g) = graphs.as_mut() {
+                self.append_more_candidates(raw, display, &normalized, g, &mut result)?;
+            }
         }
         Ok(result)
     }
 
-    /// 句首词候选：从输入开头起、但没有用完整个输入的词。
-    ///
-    /// candidate.consumed 先存「用掉的字母数」，由调用方换算成字节。
-    fn prefix_candidates(&self, normalized: &str) -> Result<Vec<Candidate>> {
-        let Ok(parsed) = parse(normalized) else {
-            return Ok(Vec::new());
-        };
-        if parsed.len() < 2 {
-            return Ok(Vec::new());
+    fn build_query_graphs(&self, normalized: &str, completion: bool) -> Option<QueryGraphs> {
+        let parsed = parse(normalized).ok()?;
+        if parsed.is_empty() {
+            return None;
         }
         let typo = self.config.typo_correction && !self.config.shuangpin;
         let full = SyllableGraph::build(
@@ -1501,14 +1520,37 @@ impl Engine {
                 mode: GraphMode::Full,
                 allow_erhua: true,
                 typo,
-                completion: false,
+                completion,
             },
         );
-        let graph = if full.has_exact_path() || !self.config.jianpin_fallback {
-            full
+        Some(QueryGraphs {
+            parsed,
+            full,
+            abbrev: None,
+            abbrev_computed: false,
+        })
+    }
+
+    /// 句首词候选：从输入开头起、但没有用完整个输入的词。
+    ///
+    /// candidate.consumed 先存「用掉的字母数」，由调用方换算成字节。
+    fn prefix_candidates_with_graphs(
+        &self,
+        graphs: &mut QueryGraphs,
+        completion: bool,
+    ) -> Result<Vec<Candidate>> {
+        if graphs.parsed.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let alt_abbrev;
+        let graph: &SyllableGraph = if graphs.full.has_exact_path() || !self.config.jianpin_fallback
+        {
+            &graphs.full
+        } else if completion {
+            graphs.abbrev_or_full()
         } else {
             let completion_explains = SyllableGraph::build(
-                &parsed,
+                &graphs.parsed,
                 GraphOptions {
                     mode: GraphMode::Full,
                     allow_erhua: true,
@@ -1517,7 +1559,8 @@ impl Engine {
                 },
             )
             .has_path_without_typo();
-            abbrev_graph(&parsed, completion_explains).unwrap_or(full)
+            alt_abbrev = abbrev_graph(&graphs.parsed, completion_explains);
+            alt_abbrev.as_ref().unwrap_or(&graphs.full)
         };
         let fuzzy_view;
         let lexicon: &dyn Lexicon = if self.config.fuzzy {
@@ -1531,7 +1574,7 @@ impl Engine {
             self.lexicon.as_ref()
         };
         let words = crate::beam::first_words(
-            &graph,
+            graph,
             lexicon,
             &self.config.beam,
             self.config.prefix_candidates,
@@ -1572,31 +1615,18 @@ impl Engine {
         raw: &str,
         display: &str,
         normalized: &str,
-        completion: bool,
+        graphs: &mut QueryGraphs,
         result: &mut Vec<Candidate>,
     ) -> Result<()> {
         let max = self.config.max_candidates.max(1);
-        let Ok(parsed) = parse(normalized) else {
-            return Ok(());
-        };
-        if parsed.is_empty() {
+        if graphs.parsed.is_empty() {
             return Ok(());
         }
-        let typo = self.config.typo_correction && !self.config.shuangpin;
-        let full = SyllableGraph::build(
-            &parsed,
-            GraphOptions {
-                mode: GraphMode::Full,
-                allow_erhua: true,
-                typo,
-                completion,
-            },
-        );
-        let graph = if full.has_exact_path() || !self.config.jianpin_fallback {
-            full
+        let graph: &SyllableGraph = if graphs.full.has_exact_path() || !self.config.jianpin_fallback
+        {
+            &graphs.full
         } else {
-            let completion_explains = full.has_path_without_typo();
-            abbrev_graph(&parsed, completion_explains).unwrap_or(full)
+            graphs.abbrev_or_full()
         };
         let fuzzy_view;
         let lexicon: &dyn Lexicon = if self.config.fuzzy {
@@ -1609,7 +1639,7 @@ impl Engine {
         } else {
             self.lexicon.as_ref()
         };
-        let words = crate::beam::all_first_words(&graph, lexicon, &self.config.beam, max);
+        let words = crate::beam::all_first_words(graph, lexicon, &self.config.beam, max);
         if words.is_empty() {
             return Ok(());
         }
@@ -1829,7 +1859,12 @@ impl Engine {
     /// - 不认识的串：中文全是未登录兜底时排第一，中文纠了 2 处以上排第二，其余垫底。
     ///
     /// 原始串一定留在列表里，不会被截断挤掉。
-    fn append_raw_candidate(&self, display: &str, candidates: &mut Vec<Candidate>) {
+    fn append_raw_candidate(
+        &self,
+        display: &str,
+        known_plain_pinyin: Option<bool>,
+        candidates: &mut Vec<Candidate>,
+    ) {
         if !self.config.english_candidate || display.is_empty() || display.len() > 32 {
             return;
         }
@@ -1855,7 +1890,7 @@ impl Engine {
         // 输入本身是不是一串完整的拼音（she、me、long），或者已经有不靠纠错和
         // 补全的完整中文候选（双拼下只能看后者）
         // 全拼混简拼（he l l o -> 合理了哦）是硬凑出来的，不算
-        let exact = self.is_plain_pinyin(display)
+        let exact = known_plain_pinyin.unwrap_or_else(|| self.is_plain_pinyin(display))
             || candidates.iter().any(|c| {
                 c.features.coverage_score >= 1.0
                     && c.features.typo_count == 0.0
@@ -1949,23 +1984,24 @@ impl Engine {
         completion: bool,
         at_ms: u64,
     ) -> Result<Vec<Candidate>> {
-        self.run_query(normalized, at_ms, self.config.fuzzy, completion)
+        self.run_query_with_graphs(normalized, at_ms, self.config.fuzzy, completion)
+            .map(|(found, _)| found)
     }
 
-    /// 跑一次查询；fuzzy=true 时精确读音和模糊音读音的词一起搜。
+    /// 跑一次查询并返回本次已构建的音节图供句首词、长尾复用；fuzzy=true 时精确与模糊音一起搜。
     ///
     /// 末音节补全（zhongg -> 中国、zhonggu -> 中国）和纠错都做成了音节图里的边，
     /// 一次搜索就能同时给出精确、补全、纠错三类候选。
-    fn run_query(
+    fn run_query_with_graphs(
         &self,
         normalized: &str,
         at_ms: u64,
         fuzzy: bool,
         completion: bool,
-    ) -> Result<Vec<Candidate>> {
+    ) -> Result<(Vec<Candidate>, Option<QueryGraphs>)> {
         let parsed = parse(normalized)?;
         if parsed.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let typo = self.config.typo_correction && !self.config.shuangpin;
         let full = SyllableGraph::build(
@@ -1977,27 +2013,33 @@ impl Engine {
                 completion,
             },
         );
+        let mut graphs = QueryGraphs {
+            parsed,
+            full,
+            abbrev: None,
+            abbrev_computed: false,
+        };
         // 不靠补全、纠错就能完整解析：直接用全拼。
         // 但能切成音节不等于词库里有词：hm、hng 这类叹词音节词库不收，以前只给出原样的 hm，
         // 打 hm（后面、好吗）一个中文候选都没有。一个认识的词都凑不出来就接着试简拼。
-        if full.has_exact_path() {
-            let mut found = self.query_once(&full, at_ms, fuzzy)?;
-            self.keep_exact_syllable(&full, &mut found, at_ms, fuzzy)?;
+        if graphs.full.has_exact_path() {
+            let mut found = self.query_once(&graphs.full, at_ms, fuzzy)?;
+            self.keep_exact_syllable(&graphs.full, &mut found, at_ms, fuzzy)?;
             if !fuzzy && self.config.fuzzy_fallback && !self.config.shuangpin {
-                self.fuzzy_fallback(&full, &mut found);
+                self.fuzzy_fallback(&graphs.full, &mut found);
             }
             let any_known = found
                 .iter()
                 .any(|c| !c.words.is_empty() && c.words.iter().all(|w| w.known));
             if !self.config.jianpin_fallback || any_known {
-                return Ok(found);
+                return Ok((found, Some(graphs)));
             }
         }
         // 否则简拼（zg、jzm）、全拼混简拼（kyi、yongzwen）与全拼补全/纠错都试，按分数合并
         let mut merged: Vec<Candidate> = Vec::new();
         if self.config.jianpin_fallback {
-            if let Some(jianpin) = abbrev_graph(&parsed, full.has_path_without_typo()) {
-                let mut found = self.query_once(&jianpin, at_ms, fuzzy)?;
+            if let Some(jianpin) = graphs.ensure_abbrev() {
+                let mut found = self.query_once(jianpin, at_ms, fuzzy)?;
                 if jianpin.mode() == GraphMode::Mixed {
                     // 混简拼里拿声母、单个字母兜底凑出来的（h e l l o -> "hello"）没有意义
                     found.retain(|c| c.words.iter().all(|w| w.known));
@@ -2005,8 +2047,8 @@ impl Engine {
                 merged.extend(found);
             }
         }
-        if full.has_complete_path() {
-            merged.extend(self.query_once(&full, at_ms, fuzzy)?);
+        if graphs.full.has_complete_path() {
+            merged.extend(self.query_once(&graphs.full, at_ms, fuzzy)?);
         }
         let mut result = dedupe_by_text(merged);
         result.sort_by(|a, b| {
@@ -2015,7 +2057,7 @@ impl Engine {
                 .then_with(|| a.text.cmp(&b.text))
         });
         result.truncate(self.config.max_candidates.max(1));
-        Ok(result)
+        Ok((result, Some(graphs)))
     }
 
     /// 输入正好是一个完整音节，但束搜索的名额全被补全出来的字占了、本音节的字一个也没留下时
@@ -2375,38 +2417,28 @@ impl Engine {
         // 排序用热度（30 天半衰期衰减后的次数，取 ln(1+热度)），见 [`learn`]。
         // 末词只算多字词，而且算一半：选过「种地」，「我想种地」也该靠前；
         // 选过「你」不能把所有以「你」结尾的整句都抬上来。
-        let history_hot_val = self
+        let (history_hot_val, picked, history_count, history_time_diff) = self
             .history
             .read()
             .ok()
             .map(|history| {
-                let exact = history
-                    .get(&path.text)
-                    .map(|e| crate::learn::decayed(*e, at_ms))
+                let exact_entry = history.get(&path.text).copied();
+                let tail_word = path.words.last();
+                let tail_entry = tail_word.and_then(|w| history.get(&w.text)).copied();
+
+                let exact_heat = exact_entry
+                    .map(|e| crate::learn::decayed(e, at_ms))
                     .unwrap_or(0.0);
-                let tail = path
-                    .words
-                    .last()
-                    .filter(|w| path.words.len() >= 2 && w.text.chars().count() >= 2)
-                    .and_then(|w| history.get(&w.text))
-                    .map(|e| crate::learn::decayed(*e, at_ms))
+                let tail_heat = tail_entry
+                    .filter(|_| {
+                        path.words.len() >= 2
+                            && tail_word.is_some_and(|w| w.text.chars().count() >= 2)
+                    })
+                    .map(|e| crate::learn::decayed(e, at_ms))
                     .unwrap_or(0.0);
-                ((1.0 + exact + 0.5 * tail).ln() as f32, exact as f32)
-            })
-            .unwrap_or((0.0, 0.0));
-        let (history_hot_val, picked) = history_hot_val;
-        let (history_count, history_time_diff) = self
-            .history
-            .read()
-            .ok()
-            .map(|history| {
-                let exact = history.get(&path.text).copied();
-                let tail = path
-                    .words
-                    .last()
-                    .and_then(|w| history.get(&w.text))
-                    .copied();
-                let merged = match (exact, tail) {
+                let hot_val = (1.0 + exact_heat + 0.5 * tail_heat).ln() as f32;
+
+                let merged = match (exact_entry, tail_entry) {
                     (Some(a), Some(b)) if b.count > a.count => b,
                     (Some(a), _) => a,
                     (None, Some(b)) => b,
@@ -2416,9 +2448,14 @@ impl Engine {
                     },
                 };
                 let seconds = at_ms.saturating_sub(merged.last_used_ms) as f64 / 1000.0;
-                (merged.count as f32, (1.0 + seconds).ln() as f32)
+                (
+                    hot_val,
+                    exact_heat as f32,
+                    merged.count as f32,
+                    (1.0 + seconds).ln() as f32,
+                )
             })
-            .unwrap_or((0.0, 0.0));
+            .unwrap_or((0.0, 0.0, 0.0, 0.0));
 
         // 上下文：用候选首词去查二元分。
         //
@@ -2706,21 +2743,13 @@ fn prefix_on_syllable_boundaries(
     // 句首词和第一个音节的单字全被筛掉，候选只剩几个纠错出来的整词
     // 第一名是模糊音兜底的词（kaoyang 的「考研」按 kao yang 显示，实际是 kao yan）时也一样：
     // 按它对齐会把照着打的「烤烟…」（kao yan | g）筛掉
-    let typed = (top.features.typo_count > 0.0 || top.features.fuzzy)
-        .then(|| {
-            result.iter().find(|c| {
-                !is_raw_candidate(c)
-                    && c.features.typo_count == 0.0
-                    && c.features.full_jianpin == 0.0
-                    && !c.features.fuzzy
-                    && c.words.iter().all(|w| w.known)
-            })
-        })
+    let corrected_top = top.tier().is_relaxed();
+    let typed = corrected_top
+        .then(|| result.iter().find(|c| c.tier().is_typed()))
         .flatten()
         .map(syllables_of)
         // 最后一个音节可以是补全出来的（saj 的「撒娇」sa jiao），比字母长；对齐只看它前面的音节
         .filter(|s| s.len() >= 2);
-    let corrected_top = top.features.typo_count > 0.0 || top.features.fuzzy;
     if syllables.len() < 2 && typed.is_none() && !corrected_top {
         prefix.clear();
         return Vec::new();
@@ -2826,6 +2855,32 @@ fn map_shuangpin_consumed(
         };
         used > 0
     });
+}
+
+/// 单次按键查询内复用的已解析输入与音节图，避免主查询、英文检查、句首词和长尾重复建图。
+struct QueryGraphs {
+    parsed: crate::syllable::ParsedInput,
+    full: SyllableGraph,
+    abbrev: Option<SyllableGraph>,
+    abbrev_computed: bool,
+}
+
+impl QueryGraphs {
+    fn ensure_abbrev(&mut self) -> Option<&SyllableGraph> {
+        if !self.abbrev_computed {
+            self.abbrev = abbrev_graph(&self.parsed, self.full.has_path_without_typo());
+            self.abbrev_computed = true;
+        }
+        self.abbrev.as_ref()
+    }
+
+    fn abbrev_or_full(&mut self) -> &SyllableGraph {
+        if !self.abbrev_computed {
+            self.abbrev = abbrev_graph(&self.parsed, self.full.has_path_without_typo());
+            self.abbrev_computed = true;
+        }
+        self.abbrev.as_ref().unwrap_or(&self.full)
+    }
 }
 
 /// 全拼对不上时用的简拼图；走不通时返回 None。
@@ -2950,9 +3005,11 @@ fn sentence_cap(syllables: usize) -> usize {
 fn sentence_head(result: &[Candidate], normalized: &str) -> Option<Candidate> {
     let top = result.iter().find(|c| !is_raw_candidate(c))?;
     if !is_sentence(top)
-        || top.features.typo_count > 0.0
+        || !matches!(
+            top.tier(),
+            CandidateTier::Exact | CandidateTier::FuzzyFallback
+        )
         || top.features.prefix_completion > 0.0
-        || top.features.full_jianpin > 0.0
     {
         return None;
     }
@@ -3016,21 +3073,19 @@ fn compose_candidates(result: &mut Vec<Candidate>, prefix: Vec<Candidate>, max: 
     // 只能排在它后面，不能被它当成硬凑的整个筛掉
     // 纠错出来的词只在没有照着打的读法时才当基准（zhognguo 本来就读不通）：meiyuo 的「没有」（yuo 当成 you）
     // 当基准的话，照着打的「没雨哦」这些整句全被当成硬凑的去掉，纠错就成了「替换」
-    let typed_exists = whole
-        .iter()
-        .any(|c| c.features.typo_count == 0.0 && !c.features.fuzzy);
+    // 照着打的候选（不纠错、不是模糊音兜底的）
+    let typed = |c: &Candidate| !c.tier().is_relaxed();
+    let typed_exists = whole.iter().any(typed);
     let top_word = whole
         .first()
         .filter(|c| {
             c.words.len() == 1
                 && c.words[0].known
                 && c.features.prefix_completion == 0.0
-                && !c.features.fuzzy
-                && (c.features.typo_count == 0.0 || !typed_exists)
+                && c.tier() != CandidateTier::FuzzyFallback
+                && (c.tier() != CandidateTier::Typo || !typed_exists)
         })
         .map(|c| c.score);
-    // 照着打的候选（不纠错、不是模糊音兜底的）
-    let typed = |c: &Candidate| c.features.typo_count == 0.0 && !c.features.fuzzy;
     for c in whole {
         if is_sentence(&c) {
             let junk = top_word.is_some_and(|top| top - c.score > JUNK_SENTENCE_MARGIN);

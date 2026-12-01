@@ -19,15 +19,18 @@ pub trait Env {
     fn reload(&self) -> bool;
 }
 
+/// 词库包最低有效词条数（对应 `spec/lexicon-pack.json` 的 `minEntries`）。
+pub const PACK_MIN: usize = 100_000;
+
 fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-fn wanxiang_dir(env: &impl Env) -> String {
+pub fn wanxiang_dir(env: &impl Env) -> String {
     format!("{}/dicts/wanxiang", env.data_dir())
 }
 
-fn wanxiang_lexicon(env: &impl Env) -> String {
+pub fn wanxiang_lexicon(env: &impl Env) -> String {
     format!("{}/lexicon.tsv", wanxiang_dir(env))
 }
 
@@ -38,8 +41,22 @@ pub fn installed_version(env: &impl Env) -> String {
         .to_string()
 }
 
+/// 万象词库包状态：`None` 表示未安装（无 `lexicon.tsv`），
+/// `Some("?")` 表示已装但 `VERSION` 缺失或为空，否则返回版本号。
+pub fn pack_status(env: &impl Env) -> Option<String> {
+    if !std::path::Path::new(&wanxiang_lexicon(env)).is_file() {
+        return None;
+    }
+    let version = installed_version(env);
+    Some(if version.is_empty() {
+        "?".to_string()
+    } else {
+        version
+    })
+}
+
 /// 文件名 -> 版本（不是词库包或版本不像样时 None）。
-fn pack_version(name: &str) -> Option<String> {
+pub fn pack_version(name: &str) -> Option<String> {
     const PREFIX: &str = "archtype-data-wanxiang-";
     const SUFFIX: &str = ".tar.gz";
     let rest = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
@@ -53,7 +70,7 @@ fn pack_version(name: &str) -> Option<String> {
 }
 
 /// 版本按数字段比大小（同 spec 的 pickAsset）。
-fn version_key(version: &str) -> Vec<u64> {
+pub fn version_key(version: &str) -> Vec<u64> {
     version
         .split('.')
         .map(|segment| {
@@ -68,13 +85,13 @@ fn version_key(version: &str) -> Vec<u64> {
 }
 
 /// 读一次发布页（资产列表与下载地址都用它，别每次安装请求两遍）。
-fn release() -> Result<serde_json::Value, String> {
+pub fn fetch_release() -> Result<serde_json::Value, String> {
     let text = net::fetch(RELEASE_API)?;
     serde_json::from_str(&text).map_err(|_| "看不懂 GitHub 的返回".to_string())
 }
 
 /// 发布页上最新的万象词库包：(文件名, 下载地址)。按 spec 取版本最大的，不是第一个匹配的。
-fn latest_asset(value: &serde_json::Value) -> Result<(String, String), String> {
+pub fn latest_asset(value: &serde_json::Value) -> Result<(String, String), String> {
     let assets = value["assets"]
         .as_array()
         .ok_or_else(|| "发布页上没有资产".to_string())?;
@@ -102,7 +119,7 @@ fn latest_asset(value: &serde_json::Value) -> Result<(String, String), String> {
         .ok_or_else(|| "最新版的发布页上还没有万象词库包".to_string())
 }
 
-fn sums_url(value: &serde_json::Value) -> Result<String, String> {
+pub fn sums_url(value: &serde_json::Value) -> Result<String, String> {
     value["assets"]
         .as_array()
         .and_then(|assets| {
@@ -117,7 +134,7 @@ fn sums_url(value: &serde_json::Value) -> Result<String, String> {
 
 /// 下载并安装万象词库，返回版本号。
 pub fn install_wanxiang(env: &impl Env) -> Result<String, String> {
-    let release = release()?;
+    let release = fetch_release()?;
     let (name, url) = latest_asset(&release)?;
     println!("下载 {name}");
     let work = format!("{}/updates/lexicon", env.data_dir());
@@ -151,7 +168,7 @@ pub fn auto_update(env: &impl Env) -> Result<bool, String> {
     if installed.is_empty() {
         return Ok(false);
     }
-    let release = release()?;
+    let release = fetch_release()?;
     let (name, _url) = latest_asset(&release)?;
     let Some(latest) = pack_version(&name) else {
         return Ok(false);
@@ -179,8 +196,17 @@ fn tar_members(tarball: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// 从 tar.gz 装上词库（只认可白名单里的文件），返回版本号。
+/// 从 tar.gz 装上词库（只认可白名单里的文件，并校验 `lexicon.tsv` 格式与最低词条数），返回版本号。
 pub fn install_pack(env: &impl Env, tarball: &str) -> Result<String, String> {
+    install_pack_with_min(env, tarball, PACK_MIN)
+}
+
+/// 同 [`install_pack`]，但允许指定最低词条数阈值（测试用）。
+pub fn install_pack_with_min(
+    env: &impl Env,
+    tarball: &str,
+    min_entries: usize,
+) -> Result<String, String> {
     const PACK_FILES: [&str; 4] = ["lexicon.tsv", "LICENSE", "SOURCE.txt", "VERSION"];
     let staging = format!("{}.staging", wanxiang_dir(env));
     let _ = std::fs::remove_dir_all(&staging);
@@ -209,9 +235,29 @@ pub fn install_pack(env: &impl Env, tarball: &str) -> Result<String, String> {
             return Err(format!("词库包里有不认识的文件 {name}，不安装"));
         }
     }
-    if !std::path::Path::new(&format!("{staging}/lexicon.tsv")).is_file() {
+    let lexicon_path = format!("{staging}/lexicon.tsv");
+    if !std::path::Path::new(&lexicon_path).is_file() {
         let _ = std::fs::remove_dir_all(&staging);
         return Err("词库包里没有 lexicon.tsv，不安装".to_string());
+    }
+    let text = std::fs::read_to_string(&lexicon_path).map_err(|error| {
+        let _ = std::fs::remove_dir_all(&staging);
+        error.to_string()
+    })?;
+    let mut count = 0usize;
+    for line in text.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        if line.split('\t').count() < 2 {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err("lexicon.tsv 格式不对（应为 拼音<TAB>词<TAB>频次），不安装".to_string());
+        }
+        count += 1;
+    }
+    if count < min_entries {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("lexicon.tsv 只有 {count} 条，像是不完整，不安装"));
     }
     let version = read(&format!("{staging}/VERSION")).trim().to_string();
     // spec：VERSION 缺失或为空算「?」，有 lexicon.tsv 就算装好

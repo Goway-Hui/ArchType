@@ -19,7 +19,7 @@ use archtype_shell::voice::{Voice, VOICE_ERROR, VOICE_LISTENING, VOICE_RECOGNIZI
 use windows::core::{implement, w, Interface, Result, PCWSTR};
 use windows::Win32::Foundation::{BOOL, FALSE, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardLayout, GetKeyboardState, MapVirtualKeyW, ToUnicodeEx, MAPVK_VK_TO_VSC,
 };
@@ -33,9 +33,10 @@ use windows::Win32::UI::TextServices::{
     TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, HHOOK, HWND_MESSAGE, KBDLLHOOKSTRUCT, WH_KEYBOARD_LL, WM_ACTIVATEAPP,
-    WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, KillTimer, PostMessageW,
+    SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, HWND_MESSAGE, KBDLLHOOKSTRUCT,
+    WH_KEYBOARD_LL, WM_ACTIVATEAPP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER,
 };
 
 /// 进程级：配置、引擎、翻译器、统计（DLL 在每个宿主进程里各一份，和 fcitx5 插件一样）。
@@ -50,9 +51,9 @@ pub fn runtime() -> &'static Runtime {
 
 thread_local! {
     /// 当前 TSF 线程的文本服务；消息-only 窗口用它转发布局。
-    static SERVICE: RefCell<Option<Rc<State>>> = RefCell::new(None);
+    static SERVICE: RefCell<Option<Rc<State>>> = const { RefCell::new(None) };
     /// 定时器回调要拿到当前输入法对象（同一个 TSF 线程）
-    static VOICE_STATE: RefCell<Option<Rc<State>>> = RefCell::new(None);
+    static VOICE_STATE: RefCell<Option<Rc<State>>> = const { RefCell::new(None) };
 }
 
 pub struct State {
@@ -82,7 +83,6 @@ pub struct State {
     /// 当前正在等 wake_after_ms 的输入框
     active_context: RefCell<Option<ITfContext>>,
     wake_deadline_ms: Cell<u64>,
-    voice_context: Cell<bool>,
 }
 
 impl State {
@@ -104,44 +104,68 @@ impl State {
             message_window: Cell::new(HWND::default()),
             active_context: RefCell::new(None),
             wake_deadline_ms: Cell::new(0),
-            voice_context: Cell::new(false),
         }
     }
 
     fn schedule(&self, context: &ITfContext, wake_after_ms: u32) {
-        let tid = self.tid.get();
+        if wake_after_ms == 0 {
+            self.cancel_wake();
+            return;
+        }
         self.active_context.borrow_mut().replace(context.clone());
         self.wake_deadline_ms
             .set(now_ms().saturating_add(u64::from(wake_after_ms)));
-        unsafe {
-            let _ = PostMessageW(
-                self.message_window.get(),
-                WM_ARCHTYPE_WAKE,
-                WPARAM(tid as usize),
-                LPARAM(wake_after_ms as isize),
-            );
+        let hwnd = self.message_window.get();
+        if !hwnd.is_invalid() {
+            unsafe {
+                let _ = SetTimer(hwnd, TIMER_WAKE, wake_after_ms, None);
+            }
         }
     }
 
-    fn schedule_voice(&self) {
+    fn cancel_wake(&self) {
+        self.wake_deadline_ms.set(0);
+        let hwnd = self.message_window.get();
+        if !hwnd.is_invalid() {
+            unsafe {
+                let _ = KillTimer(hwnd, TIMER_WAKE);
+            }
+        }
+    }
+
+    fn start_voice_timer(&self) {
+        let hwnd = self.message_window.get();
+        if !hwnd.is_invalid() {
+            unsafe {
+                let _ = SetTimer(hwnd, TIMER_VOICE, VOICE_TIMER_MS, None);
+            }
+        }
+    }
+
+    fn trigger_voice_poll(&self) {
         let tid = self.tid.get();
-        unsafe {
-            let _ = PostMessageW(
-                self.message_window.get(),
-                WM_ARCHTYPE_VOICE,
-                WPARAM(tid as usize),
-                LPARAM::default(),
-            );
+        let hwnd = self.message_window.get();
+        if !hwnd.is_invalid() {
+            unsafe {
+                let _ = PostMessageW(
+                    hwnd,
+                    WM_ARCHTYPE_VOICE,
+                    WPARAM(tid as usize),
+                    LPARAM::default(),
+                );
+            }
         }
     }
 }
 
 const WM_ARCHTYPE_VOICE: u32 = 0x8000 + 1;
-const WM_ARCHTYPE_WAKE: u32 = 0x8000 + 2;
 const WM_ARCHTYPE_HOOK: u32 = 0x8000 + 3;
+const TIMER_VOICE: usize = 1;
+const TIMER_WAKE: usize = 2;
+const VOICE_TIMER_MS: u32 = 50;
 
 fn now_ms() -> u64 {
-    unsafe { GetTickCount() as u64 }
+    unsafe { GetTickCount64() }
 }
 
 fn context_key(context: &ITfContext) -> isize {
@@ -155,18 +179,20 @@ unsafe extern "system" fn message_wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_ARCHTYPE_VOICE => {
+        WM_TIMER => {
             if let Some(state) = SERVICE.with(|slot| slot.borrow().clone()) {
-                if state.tid.get() as usize == wparam.0 {
-                    voice_timer(hwnd, msg, 0, 0);
+                match wparam.0 {
+                    TIMER_VOICE => voice_timer(hwnd, msg, wparam.0, 0),
+                    TIMER_WAKE => tick_context(&state),
+                    _ => {}
                 }
             }
             LRESULT(0)
         }
-        WM_ARCHTYPE_WAKE => {
+        WM_ARCHTYPE_VOICE => {
             if let Some(state) = SERVICE.with(|slot| slot.borrow().clone()) {
                 if state.tid.get() as usize == wparam.0 {
-                    tick_context(&state);
+                    voice_timer(hwnd, msg, 0, 0);
                 }
             }
             LRESULT(0)
@@ -186,8 +212,7 @@ unsafe extern "system" fn message_wndproc(
                 } else {
                     voice.key_up();
                 }
-                state.voice_context.set(true);
-                state.schedule_voice();
+                state.trigger_voice_poll();
             }
             LRESULT(0)
         }
@@ -233,7 +258,6 @@ fn create_message_window() -> HWND {
             windows::Win32::Foundation::HINSTANCE(instance.0),
             None,
         )
-        .map(|hwnd| hwnd)
         .unwrap_or_default()
     }
 }
@@ -269,14 +293,27 @@ impl State {
 }
 
 fn tick_context(state: &Rc<State>) {
+    let deadline = state.wake_deadline_ms.get();
+    if deadline == 0 {
+        state.cancel_wake();
+        return;
+    }
     let now = now_ms();
+    if now < deadline {
+        // 提前触发时按剩余毫秒重排，避免丢掉双击 Shift / 互译防抖回调
+        let remain = (deadline - now).min(u64::from(u32::MAX)).max(1) as u32;
+        let hwnd = state.message_window.get();
+        if !hwnd.is_invalid() {
+            unsafe {
+                let _ = SetTimer(hwnd, TIMER_WAKE, remain, None);
+            }
+        }
+        return;
+    }
+    state.cancel_wake();
     let Some(context) = state.active_context.borrow().clone() else {
         return;
     };
-    if now < state.wake_deadline_ms.get() {
-        return;
-    }
-    state.wake_deadline_ms.set(0);
     let (frame, page) = {
         let mut input = state.input.borrow_mut();
         let Some(input) = input.as_mut() else {
@@ -340,7 +377,7 @@ impl TextService {
         }
         SERVICE.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&self.state)));
         VOICE_STATE.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&self.state)));
-        self.state.schedule_voice();
+        self.state.start_voice_timer();
         // 全局语音热键：输入法在后台时也能按。钩子只投递消息。
         if self.state.hook.get() == 0 {
             if let Ok(module) =
@@ -371,8 +408,11 @@ impl TextService {
         *self.state.sink.borrow_mut() = None;
         *self.state.thread_mgr.borrow_mut() = None;
         let hwnd = self.state.message_window.replace(HWND::default());
+        self.state.wake_deadline_ms.set(0);
         if !hwnd.is_invalid() {
             unsafe {
+                let _ = KillTimer(hwnd, TIMER_VOICE);
+                let _ = KillTimer(hwnd, TIMER_WAKE);
                 let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
             }
         }
@@ -476,8 +516,7 @@ impl KeySink {
                     }
                     self.state.last_context.borrow_mut().replace(pic.clone());
                     self.state.active_context.borrow_mut().replace(pic.clone());
-                    self.state.voice_context.set(true);
-                    self.state.schedule_voice();
+                    self.state.trigger_voice_poll();
                     return Ok(TRUE);
                 }
             }
@@ -539,7 +578,7 @@ impl KeySink {
         if frame.wake_after_ms > 0 {
             self.state.schedule(pic, frame.wake_after_ms);
         } else {
-            self.state.wake_deadline_ms.set(0);
+            self.state.cancel_wake();
         }
         let key = context_key(pic);
         apply_frame(
@@ -754,15 +793,14 @@ impl ITfEditSession_Impl for FrameEditSession_Impl {
             EditKind::Commit(text, delta, delete_next) => {
                 let composition = this.state.compositions.borrow_mut().remove(&this.key);
                 this.state.composition_sinks.borrow_mut().remove(&this.key);
-                let selection;
-                match composition {
+                let selection = match composition {
                     Some(composition) => {
                         let range = unsafe { composition.GetRange() }?;
                         unsafe {
                             range.SetText(ec, 0, text)?;
                             composition.EndComposition(ec)?;
                         }
-                        selection = Some(range);
+                        Some(range)
                     }
                     None => unsafe {
                         let insert: ITfInsertAtSelection = this.context.cast()?;
@@ -770,9 +808,9 @@ impl ITfEditSession_Impl for FrameEditSession_Impl {
                         let mut fetched = [TF_SELECTION::default(); 1];
                         let mut count = 0u32;
                         this.context.GetSelection(ec, 0, &mut fetched, &mut count)?;
-                        selection = std::mem::ManuallyDrop::into_inner(fetched[0].range.clone());
+                        std::mem::ManuallyDrop::into_inner(fetched[0].range.clone())
                     },
-                }
+                };
                 if *delete_next || *delta != 0 {
                     if let Some(range) = selection {
                         unsafe {
@@ -1123,14 +1161,6 @@ unsafe extern "system" fn voice_timer(_hwnd: HWND, _msg: u32, _id: usize, _time:
                 hide_hint(&state);
             }
         }
-    }
-    if !state.voice_context.get()
-        || !matches!(
-            phase,
-            VOICE_LISTENING | VOICE_RECOGNIZING | VOICE_RESULT | VOICE_ERROR
-        )
-    {
-        state.schedule_voice();
     }
 }
 

@@ -618,115 +618,129 @@ impl Worker {
 /// 不碰麦克风、不读模型，第一次按热键时才读；从来不下载（模型在设置界面里下载）。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_voice_new(model_dir: *const c_char) -> *mut ArchtypeVoice {
-    let dir = if model_dir.is_null() {
-        None
-    } else {
-        unsafe { CStr::from_ptr(model_dir) }
-            .to_str()
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    };
-    let dir = dir.unwrap_or_else(download::default_dir);
-    Box::into_raw(Box::new(ArchtypeVoice::new(dir)))
+    crate::ffi::ffi_guard(std::ptr::null_mut(), || {
+        let dir = if model_dir.is_null() {
+            None
+        } else {
+            unsafe { CStr::from_ptr(model_dir) }
+                .to_str()
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        };
+        let dir = dir.unwrap_or_else(download::default_dir);
+        Box::into_raw(Box::new(ArchtypeVoice::new(dir)))
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn archtype_voice_free(voice: *mut ArchtypeVoice) {
-    if !voice.is_null() {
-        let mut voice = unsafe { Box::from_raw(voice) };
-        voice.cancel();
-    }
+    crate::ffi::ffi_guard((), || {
+        if !voice.is_null() {
+            let mut voice = unsafe { Box::from_raw(voice) };
+            voice.cancel();
+        }
+    })
 }
 
 /// 指定麦克风（cpal 的 ALSA 设备名，`arecord -L` 里的名字）；NULL/空串 = 系统默认。
 /// 下一次开麦生效，正在听的不受影响。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_voice_set_device(voice: *mut ArchtypeVoice, name: *const c_char) {
-    if let Some(voice) = unsafe { voice.as_mut() } {
-        let device = if name.is_null() {
-            None
-        } else {
-            unsafe { CStr::from_ptr(name) }
-                .to_str()
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        };
-        *mutex_lock(&voice.device) = device;
-    }
+    crate::ffi::ffi_guard((), || {
+        if let Some(voice) = unsafe { voice.as_mut() } {
+            let device = if name.is_null() {
+                None
+            } else {
+                unsafe { CStr::from_ptr(name) }
+                    .to_str()
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            *mutex_lock(&voice.device) = device;
+        }
+    })
 }
 
 /// 热键按下。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_voice_key_down(voice: *mut ArchtypeVoice) {
-    if let Some(voice) = unsafe { voice.as_mut() } {
-        let actions = voice.trigger.on_down(Instant::now());
-        voice.apply(actions);
-    }
+    crate::ffi::ffi_guard((), || {
+        if let Some(voice) = unsafe { voice.as_mut() } {
+            let actions = voice.trigger.on_down(Instant::now());
+            voice.apply(actions);
+        }
+    })
 }
 
 /// 热键松开。按住超过 300ms 算长按，松开即结束；更短算点按，继续听到说完（静音 1.5 秒）或再按一次。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_voice_key_up(voice: *mut ArchtypeVoice) {
-    if let Some(voice) = unsafe { voice.as_mut() } {
-        let actions = voice.trigger.on_up(Instant::now());
-        voice.apply(actions);
-    }
+    crate::ffi::ffi_guard((), || {
+        if let Some(voice) = unsafe { voice.as_mut() } {
+            let actions = voice.trigger.on_up(Instant::now());
+            voice.apply(actions);
+        }
+    })
 }
 
 /// 不要这次的结果（按了 Esc、切走了输入框）。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_voice_cancel(voice: *mut ArchtypeVoice) {
-    if let Some(voice) = unsafe { voice.as_mut() } {
-        voice.cancel();
-    }
+    crate::ffi::ffi_guard((), || {
+        if let Some(voice) = unsafe { voice.as_mut() } {
+            voice.cancel();
+        }
+    })
 }
 
 /// 定时调用：推进状态机（点按模式的静音结束），返回 VOICE_* 状态。
 /// 文本用 archtype_voice_text 取。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_voice_poll(voice: *mut ArchtypeVoice) -> c_int {
-    match unsafe { voice.as_mut() } {
+    crate::ffi::ffi_guard(VOICE_ERROR, || match unsafe { voice.as_mut() } {
         Some(voice) => voice.poll(),
         None => VOICE_IDLE,
-    }
+    })
 }
 
 /// 上一次 poll 对应的文本；下一次 poll 或释放前有效。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_voice_text(voice: *const ArchtypeVoice) -> *const c_char {
-    match unsafe { voice.as_ref() } {
-        Some(voice) => voice.text.as_ptr(),
-        None => EMPTY.as_ptr() as *const c_char,
-    }
+    crate::ffi::ffi_guard(EMPTY.as_ptr() as *const c_char, || {
+        match unsafe { voice.as_ref() } {
+            Some(voice) => voice.text.as_ptr(),
+            None => EMPTY.as_ptr() as *const c_char,
+        }
+    })
 }
 
 /// 正在听时最近的音量，0–100。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_voice_level(voice: *const ArchtypeVoice) -> c_int {
-    match unsafe { voice.as_ref() } {
+    crate::ffi::ffi_guard(0, || match unsafe { voice.as_ref() } {
         Some(voice) => c_int::from(mutex_lock(&voice.shared).level),
         None => 0,
-    }
+    })
 }
 
 /// 模型状态，MODEL_*。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_voice_model_state(voice: *const ArchtypeVoice) -> c_int {
-    match unsafe { voice.as_ref() } {
+    crate::ffi::ffi_guard(MODEL_NONE, || match unsafe { voice.as_ref() } {
         Some(voice) => voice.model.code(),
         None => MODEL_NONE,
-    }
+    })
 }
 
 /// 是否点按模式（松开热键后还在听）。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_voice_is_tap(voice: *const ArchtypeVoice) -> c_int {
-    match unsafe { voice.as_ref() } {
+    crate::ffi::ffi_guard(0, || match unsafe { voice.as_ref() } {
         Some(voice) => (voice.trigger.is_recording() && voice.trigger.mode() == Mode::Tap) as c_int,
         None => 0,
-    }
+    })
 }
 
 #[cfg(test)]

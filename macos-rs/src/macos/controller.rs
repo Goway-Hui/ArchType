@@ -1,6 +1,8 @@
 //! IMK 输入控制器：每个输入框一个。按键翻成核心的 `Key` 交给会话，结果写回输入框和候选框。
 
 use std::cell::{Cell, RefCell};
+use std::sync::OnceLock;
+use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
@@ -14,13 +16,13 @@ use objc2_foundation::{
 };
 use objc2_input_method_kit::IMKInputController;
 
-use archtype_core::session::Mode;
+use archtype_core::session::{key_hints, Mode};
 
+use crate::macos::app;
+use crate::macos::panel::CandidatePanel;
 use archtype_shell::config::{InitialMode, WindowMode};
 use archtype_shell::input::{make_key, Input};
 use archtype_shell::keys::{keysym, virtual_key, VoiceKey};
-use crate::macos::app::{self};
-use crate::macos::panel::CandidatePanel;
 use archtype_shell::voice::{self, Voice};
 use archtype_shell::window_mode::WindowFocus;
 
@@ -35,6 +37,8 @@ struct Ivars {
     voice_key: Cell<Option<VoiceKey>>,
     /// 语音状态轮询的定时器
     voice_timer: RefCell<Option<Retained<NSTimer>>>,
+    /// 会话延迟唤醒定时器（双击 Shift 防误触、互译防抖与轮询）
+    wake_timer: RefCell<Option<Retained<NSTimer>>>,
     /// 这个输入框是不是已经按 InitialMode 定过模式
     initial_mode_done: Cell<bool>,
     /// 上一次的应用 / 窗口（WindowMode）
@@ -69,6 +73,7 @@ define_class!(
                 voice: RefCell::new(None),
                 voice_key: Cell::new(None),
                 voice_timer: RefCell::new(None),
+                wake_timer: RefCell::new(None),
                 initial_mode_done: Cell::new(false),
                 focus: RefCell::new(WindowFocus::new()),
                 voice_panel: Cell::new(false),
@@ -115,6 +120,24 @@ define_class!(
                 Bool::NO
             } else {
                 Bool::NO
+            }
+        }
+
+        /// 会话定时器到期（`frame.wake_after_ms`）：推进双击 Shift / 互译等延迟状态。
+        #[unsafe(method(wakeTick:))]
+        fn wake_tick(&self, _timer: Option<&NSTimer>) {
+            *self.ivars().wake_timer.borrow_mut() = None;
+            let frame = {
+                let mut input = self.ivars().input.borrow_mut();
+                match input.as_mut() {
+                    Some(input) => input.tick(monotonic_ms()),
+                    None => return,
+                }
+            };
+            if let Some(client) = self.current_client() {
+                self.apply_frame(&frame, &client);
+            } else if frame.wake_after_ms > 0 {
+                self.schedule_wake(frame.wake_after_ms);
             }
         }
 
@@ -199,6 +222,7 @@ define_class!(
         #[unsafe(method(deactivateServer:))]
         fn deactivate(&self, client: Option<&AnyObject>) {
             super::external::clear_active(self.as_any());
+            self.cancel_wake();
             self.cancel_voice_if_listening();
             self.flush(client);
             self.hide_panel();
@@ -460,6 +484,10 @@ impl Controller {
         {
             return false;
         }
+        // 自动配对移动光标需要发送 CGEvent 方向键，未授予辅助功能权限时不开启
+        if !ax_trusted() {
+            return false;
+        }
         let responds: bool =
             unsafe { msg_send![&*client, respondsToSelector: sel!(selectedRange)] };
         responds
@@ -673,6 +701,35 @@ impl Controller {
         *timer = Some(created);
     }
 
+    fn cancel_wake(&self) {
+        if let Some(old) = self.ivars().wake_timer.borrow_mut().take() {
+            unsafe {
+                let _: () = msg_send![&*old, invalidate];
+            }
+        }
+    }
+
+    fn schedule_wake(&self, wake_after_ms: u32) {
+        self.cancel_wake();
+        if wake_after_ms == 0 {
+            return;
+        }
+        let Some(_mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let interval = (wake_after_ms as f64 / 1000.0).max(0.005);
+        let created = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                interval,
+                self.as_any(),
+                sel!(wakeTick:),
+                None,
+                false,
+            )
+        };
+        *self.ivars().wake_timer.borrow_mut() = Some(created);
+    }
+
     /// 当前输入框（定时器回调里用；会话调用时用的是同一个）。
     fn current_client(&self) -> Option<Retained<AnyObject>> {
         let client: Option<Retained<AnyObject>> = unsafe { msg_send![self, client] };
@@ -692,17 +749,25 @@ impl Controller {
         };
         let mut input = self.ivars().input.borrow_mut();
         if input.is_none() {
-            *input = Some(Input::attach(
+            let config = shared.config();
+            let mut created = Input::attach(
                 engine,
                 Some(shared.translator()),
                 shared.layout.clone(),
-                shared.config(),
-            ));
+                config.clone(),
+            );
+            let available = archtype_shell::translate::translate_available(&config, &shared.layout);
+            let can_edit = self.can_edit_around_caret();
+            for problem in created.apply_config(&config, available, can_edit) {
+                eprintln!("ArchType: {problem}");
+            }
+            *input = Some(created);
         }
         let mut config_changed = false;
         if let Some(config) = shared.reload_config_if_changed() {
             if let Some(input) = input.as_mut() {
-                let available = archtype_shell::translate::translate_available(&config, &shared.layout);
+                let available =
+                    archtype_shell::translate::translate_available(&config, &shared.layout);
                 let can_edit = self.can_edit_around_caret();
                 let problems = input.apply_config(&config, available, can_edit);
                 for problem in problems {
@@ -720,9 +785,10 @@ impl Controller {
 
     fn handle_key_down(&self, event: &NSEvent, client: &AnyObject) -> Bool {
         let key_code = event.keyCode();
+        let sensitive = secure_input();
         if !event.isARepeat() {
             // 自动重复不算；密码框（安全输入）里的也不记
-            app::start().stats().record_key(key_code, secure_input());
+            app::start().stats().record_key(key_code, sensitive);
         }
         let characters = event.characters().map(|s| s.to_string());
         let ignoring = event.charactersIgnoringModifiers().map(|s| s.to_string());
@@ -744,15 +810,20 @@ impl Controller {
             return Bool::NO;
         };
 
-        let time_ms = (event.timestamp() * 1000.0) as u64;
+        let time_ms = monotonic_ms();
         let repeat = event.isARepeat();
+        let hints = if sensitive {
+            key_hints::NO_LEARN | key_hints::NO_TRANSLATE
+        } else {
+            0
+        };
         let key = make_key(
             translated.keysym,
             translated.modifiers.raw(),
             translated.release,
             None,
             None,
-            0,
+            hints,
             key_code as u32,
             repeat,
             time_ms,
@@ -773,7 +844,7 @@ impl Controller {
                     input.commit_source(),
                     &input.commit_scheme(),
                     input.last_choice_index(),
-                    secure_input(),
+                    sensitive,
                 );
             }
             frame
@@ -784,7 +855,7 @@ impl Controller {
     }
 
     /// 修饰键：Shift 单按切中英（会话按按住多久、有没有按别的键判断）。
-    fn handle_flags_changed(&self, event: &NSEvent, _client: &AnyObject) {
+    fn handle_flags_changed(&self, event: &NSEvent, client: &AnyObject) {
         let key_code = event.keyCode();
         if key_code != virtual_key::SHIFT_LEFT && key_code != virtual_key::SHIFT_RIGHT {
             return;
@@ -795,22 +866,31 @@ impl Controller {
         } else {
             keysym::SHIFT_R
         };
-        let time_ms = (event.timestamp() * 1000.0) as u64;
+        let sensitive = secure_input();
+        let hints = if sensitive {
+            key_hints::NO_LEARN | key_hints::NO_TRANSLATE
+        } else {
+            0
+        };
         let key = make_key(
             keysym,
             0,
             !down,
             None,
             None,
-            0,
+            hints,
             key_code as u32,
             false,
-            time_ms,
+            monotonic_ms(),
         );
-        let mut input = self.ivars().input.borrow_mut();
-        if let Some(input) = input.as_mut() {
-            let _ = input.key(&key);
-        }
+        let frame = {
+            let mut input = self.ivars().input.borrow_mut();
+            match input.as_mut() {
+                Some(input) => input.key(&key),
+                None => return,
+            }
+        };
+        self.apply_frame(&frame, client);
     }
 
     /// 把会话的结果写回输入框和候选框。
@@ -818,6 +898,13 @@ impl Controller {
         if let Some(text) = &frame.commit {
             insert_text(client, text);
         }
+        if frame.cursor_delta != 0 {
+            move_caret(frame.cursor_delta);
+        }
+        if frame.delete_next {
+            delete_forward(client);
+        }
+        self.schedule_wake(frame.wake_after_ms);
 
         let marked = (
             frame.preedit.clone(),
@@ -968,6 +1055,77 @@ fn secure_input() -> bool {
         fn IsSecureEventInputEnabled() -> u8;
     }
     unsafe { IsSecureEventInputEnabled() != 0 }
+}
+
+/// 单调递增毫秒时钟（供按键与 `wakeTick:` 共用同一时间基）。
+fn monotonic_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// 当前输入法进程是否已获得 macOS 辅助功能权限（发 CGEvent 移动光标的前提）。
+fn ax_trusted() -> bool {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn AXIsProcessTrusted() -> u8;
+    }
+    unsafe { AXIsProcessTrusted() != 0 }
+}
+
+/// 通过 CoreGraphics 发送一次虚拟键按下与松开（用于自动配对挪光标 / 删右标点）。
+fn post_virtual_key(key_code: u16) {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateKeyboardEvent(
+            source: *const std::ffi::c_void,
+            virtual_key: u16,
+            key_down: bool,
+        ) -> *mut std::ffi::c_void;
+        fn CGEventPost(tap: u32, event: *mut std::ffi::c_void);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *const std::ffi::c_void);
+    }
+    const K_CG_HID_EVENT_TAP: u32 = 0;
+    unsafe {
+        let down = CGEventCreateKeyboardEvent(std::ptr::null(), key_code, true);
+        if !down.is_null() {
+            CGEventPost(K_CG_HID_EVENT_TAP, down);
+            CFRelease(down);
+        }
+        let up = CGEventCreateKeyboardEvent(std::ptr::null(), key_code, false);
+        if !up.is_null() {
+            CGEventPost(K_CG_HID_EVENT_TAP, up);
+            CFRelease(up);
+        }
+    }
+}
+
+/// 按 `frame.cursor_delta` 左右移动光标（负数左移、正数右移）。
+fn move_caret(delta: i32) {
+    const VK_LEFT: u16 = 0x7b;
+    const VK_RIGHT: u16 = 0x7c;
+    let key = if delta < 0 { VK_LEFT } else { VK_RIGHT };
+    let steps = delta.unsigned_abs().min(8);
+    for _ in 0..steps {
+        post_virtual_key(key);
+    }
+}
+
+/// 成对退格时删除光标右侧的配对标点（优先用 IMK `replacementRange`，不可用时发 Forward Delete）。
+fn delete_forward(client: &AnyObject) {
+    const VK_FORWARD_DELETE: u16 = 0x75;
+    let sel: NSRange = unsafe { msg_send![client, selectedRange] };
+    if sel.location != NSNotFound as usize {
+        let empty = NSString::from_str("");
+        let range = NSRange::new(sel.location, 1);
+        unsafe {
+            let _: () = msg_send![client, insertText: &*empty, replacementRange: range];
+        }
+    } else {
+        post_virtual_key(VK_FORWARD_DELETE);
+    }
 }
 
 /// 光标（插入点）的屏幕矩形，候选框画在它下面。

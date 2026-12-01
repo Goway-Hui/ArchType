@@ -906,12 +906,15 @@ pub unsafe extern "C" fn archtype_session_set_translate_backend(
         let raw = unsafe { read_sized(backend, (*backend).size) };
         Some(Box::new(CBackend(raw)))
     };
-    // 会话借用盒子里的翻译器：盒子放进 handle 以后地址不变；先换会话的，再放掉旧盒子
-    let borrowed: Option<&'static dyn crate::session::TranslateBackend> = boxed
+    // 先断开会话对旧翻译器的借用，再把新盒子安放到最终位置，最后从最终位置借出引用
+    // （若先借出再移动 Box，在 Stacked Borrows 下移动 Box 会令先前派生的引用失效）。
+    handle.session.set_translator(None);
+    handle.backend = boxed;
+    let borrowed: Option<&'static dyn crate::session::TranslateBackend> = handle
+        .backend
         .as_deref()
         .map(|b| unsafe { &*(b as *const dyn crate::session::TranslateBackend) });
     handle.session.set_translator(borrowed);
-    handle.backend = boxed;
 }
 
 /// 定时器到了（frame->wake_after_ms 排的）：该发翻译请求的发，按过回车且译好了的放进 frame->commit。

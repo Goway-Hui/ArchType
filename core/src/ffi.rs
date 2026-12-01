@@ -33,6 +33,22 @@ pub(crate) fn set_last_error(message: impl Into<String>) {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = value);
 }
 
+/// 拦截 Rust panic，避免跨 `extern "C"` 边界中止宿主输入法进程；触发时记下原因并返回兜底值。
+pub(crate) fn ffi_guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    match panic::catch_unwind(panic::AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("unknown panic");
+            set_last_error(format!("panic: {msg}"));
+            fallback
+        }
+    }
+}
+
 unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> Option<&'a str> {
     if ptr.is_null() {
         return None;
@@ -80,42 +96,46 @@ pub unsafe extern "C" fn archtype_engine_new(
     lexicon_tsv_path: *const c_char,
     bigram_tsv_path: *const c_char,
 ) -> *mut ArchtypeEngineHandle {
-    let lexicon_path = match unsafe { cstr_to_str(lexicon_tsv_path) } {
-        Some(path) if !path.is_empty() => path,
-        _ => {
-            set_last_error("lexicon path is null or empty");
-            return ptr::null_mut();
-        }
-    };
-
-    let result = (|| -> anyhow::Result<Engine> {
-        let lexicon = MemoryLexicon::from_tsv_path_cached(lexicon_path)?;
-        let lexicon: Arc<dyn Lexicon> = Arc::new(lexicon);
-        let lm: Arc<dyn LanguageModel> = match unsafe { cstr_to_str(bigram_tsv_path) } {
-            Some(path) if !path.is_empty() => crate::lm::load_lm(path)?,
-            _ => Arc::new(BigramLm::default()),
+    ffi_guard(ptr::null_mut(), || {
+        let lexicon_path = match unsafe { cstr_to_str(lexicon_tsv_path) } {
+            Some(path) if !path.is_empty() => path,
+            _ => {
+                set_last_error("lexicon path is null or empty");
+                return ptr::null_mut();
+            }
         };
-        let engine = Engine::new(lexicon, lm);
-        // 外壳都在后台线程里载入引擎：模糊音索引（兜底默认开）也在这时建好，不留到第一次按键
-        engine.prepare_fuzzy();
-        Ok(engine)
-    })();
 
-    match result {
-        Ok(engine) => Box::into_raw(Box::new(ArchtypeEngineHandle { engine })),
-        Err(error) => {
-            set_last_error(format!("{error:#}"));
-            ptr::null_mut()
+        let result = (|| -> anyhow::Result<Engine> {
+            let lexicon = MemoryLexicon::from_tsv_path_cached(lexicon_path)?;
+            let lexicon: Arc<dyn Lexicon> = Arc::new(lexicon);
+            let lm: Arc<dyn LanguageModel> = match unsafe { cstr_to_str(bigram_tsv_path) } {
+                Some(path) if !path.is_empty() => crate::lm::load_lm(path)?,
+                _ => Arc::new(BigramLm::default()),
+            };
+            let engine = Engine::new(lexicon, lm);
+            // 外壳都在后台线程里载入引擎：模糊音索引（兜底默认开）也在这时建好，不留到第一次按键
+            engine.prepare_fuzzy();
+            Ok(engine)
+        })();
+
+        match result {
+            Ok(engine) => Box::into_raw(Box::new(ArchtypeEngineHandle { engine })),
+            Err(error) => {
+                set_last_error(format!("{error:#}"));
+                ptr::null_mut()
+            }
         }
-    }
+    })
 }
 
 /// 释放引擎。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_engine_free(engine: *mut ArchtypeEngineHandle) {
-    if !engine.is_null() {
-        drop(unsafe { Box::from_raw(engine) });
-    }
+    ffi_guard((), || {
+        if !engine.is_null() {
+            drop(unsafe { Box::from_raw(engine) });
+        }
+    })
 }
 
 /// 设置 beam size；返回 0 成功，-1 失败。
@@ -124,7 +144,7 @@ pub unsafe extern "C" fn archtype_engine_set_beam_size(
     engine: *mut ArchtypeEngineHandle,
     beam_size: u32,
 ) -> c_int {
-    match unsafe { engine.as_mut() } {
+    ffi_guard(-1, || match unsafe { engine.as_mut() } {
         Some(handle) => {
             handle.engine.set_beam_size(beam_size as usize);
             0
@@ -133,7 +153,7 @@ pub unsafe extern "C" fn archtype_engine_set_beam_size(
             set_last_error("engine handle is null");
             -1
         }
-    }
+    })
 }
 
 /// 输入拼音串，返回候选句柄；失败返回 NULL。
@@ -240,16 +260,18 @@ pub unsafe extern "C" fn archtype_engine_record_selection(
     engine: *mut ArchtypeEngineHandle,
     word: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(word) = (unsafe { cstr_to_str(word) }) else {
-        set_last_error("word is null or not utf8");
-        return -1;
-    };
-    unsafe { &*engine }.engine.record_selection(word);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        let Some(word) = (unsafe { cstr_to_str(word) }) else {
+            set_last_error("word is null or not utf8");
+            return -1;
+        };
+        unsafe { &*engine }.engine.record_selection(word);
+        0
+    })
 }
 
 /// 设置光标前文本，用于上下文 bigram 特征。返回 0 表示成功。
@@ -259,16 +281,18 @@ pub unsafe extern "C" fn archtype_engine_set_context(
     engine: *mut ArchtypeEngineHandle,
     text: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(text) = (unsafe { cstr_to_str(text) }) else {
-        set_last_error("context is null or not utf8");
-        return -1;
-    };
-    unsafe { &*engine }.engine.set_context(text);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        let Some(text) = (unsafe { cstr_to_str(text) }) else {
+            set_last_error("context is null or not utf8");
+            return -1;
+        };
+        unsafe { &*engine }.engine.set_context(text);
+        0
+    })
 }
 
 /// 添加用户词。返回 0 成功，-1 失败（拼音非法等）。
@@ -278,25 +302,28 @@ pub unsafe extern "C" fn archtype_engine_add_user_word(
     pinyin: *const c_char,
     word: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let (Some(pinyin), Some(word)) = (unsafe { cstr_to_str(pinyin) }, unsafe { cstr_to_str(word) })
-    else {
-        set_last_error("pinyin or word is null/not utf8");
-        return -1;
-    };
-    match unsafe { &*engine }
-        .engine
-        .add_user_word(pinyin, word, 5000.0)
-    {
-        Ok(()) => 0,
-        Err(e) => {
-            set_last_error(format!("{e:#}"));
-            -1
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
         }
-    }
+        let (Some(pinyin), Some(word)) =
+            (unsafe { cstr_to_str(pinyin) }, unsafe { cstr_to_str(word) })
+        else {
+            set_last_error("pinyin or word is null/not utf8");
+            return -1;
+        };
+        match unsafe { &*engine }
+            .engine
+            .add_user_word(pinyin, word, 5000.0)
+        {
+            Ok(()) => 0,
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -1
+            }
+        }
+    })
 }
 
 /// 删除用户词。返回 1 删掉了，0 没找到，-1 出错。
@@ -305,19 +332,21 @@ pub unsafe extern "C" fn archtype_engine_remove_user_word(
     engine: *mut ArchtypeEngineHandle,
     word: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(word) = (unsafe { cstr_to_str(word) }) else {
-        set_last_error("word is null or not utf8");
-        return -1;
-    };
-    if unsafe { &*engine }.engine.remove_user_word(word) {
-        1
-    } else {
-        0
-    }
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        let Some(word) = (unsafe { cstr_to_str(word) }) else {
+            set_last_error("word is null or not utf8");
+            return -1;
+        };
+        if unsafe { &*engine }.engine.remove_user_word(word) {
+            1
+        } else {
+            0
+        }
+    })
 }
 
 /// 保存用户词到 TSV。返回 0 成功，-1 失败。
@@ -326,21 +355,23 @@ pub unsafe extern "C" fn archtype_engine_save_user_dict(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(path) = (unsafe { cstr_to_str(path) }) else {
-        set_last_error("path is null or not utf8");
-        return -1;
-    };
-    match unsafe { &*engine }.engine.save_user_dict(path) {
-        Ok(()) => 0,
-        Err(e) => {
-            set_last_error(format!("{e:#}"));
-            -1
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
         }
-    }
+        let Some(path) = (unsafe { cstr_to_str(path) }) else {
+            set_last_error("path is null or not utf8");
+            return -1;
+        };
+        match unsafe { &*engine }.engine.save_user_dict(path) {
+            Ok(()) => 0,
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -1
+            }
+        }
+    })
 }
 
 /// 从 TSV 载入用户词，返回载入条数，-1 表示出错。
@@ -349,21 +380,23 @@ pub unsafe extern "C" fn archtype_engine_load_user_dict(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(path) = (unsafe { cstr_to_str(path) }) else {
-        set_last_error("path is null or not utf8");
-        return -1;
-    };
-    match unsafe { &*engine }.engine.load_user_dict(path) {
-        Ok(n) => n as c_int,
-        Err(e) => {
-            set_last_error(format!("{e:#}"));
-            -1
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
         }
-    }
+        let Some(path) = (unsafe { cstr_to_str(path) }) else {
+            set_last_error("path is null or not utf8");
+            return -1;
+        };
+        match unsafe { &*engine }.engine.load_user_dict(path) {
+            Ok(n) => n as c_int,
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -1
+            }
+        }
+    })
 }
 
 /// 读自定义词文件（`拼音<TAB>词[<TAB>频次]`，设置界面写的 custom.tsv），整体替换上一次读到的；
@@ -373,21 +406,23 @@ pub unsafe extern "C" fn archtype_engine_load_custom_words(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(path) = (unsafe { cstr_to_str(path) }) else {
-        set_last_error("path is null or not utf8");
-        return -1;
-    };
-    match unsafe { &*engine }.engine.load_custom_words(path) {
-        Ok(n) => n as c_int,
-        Err(e) => {
-            set_last_error(format!("{e:#}"));
-            -1
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
         }
-    }
+        let Some(path) = (unsafe { cstr_to_str(path) }) else {
+            set_last_error("path is null or not utf8");
+            return -1;
+        };
+        match unsafe { &*engine }.engine.load_custom_words(path) {
+            Ok(n) => n as c_int,
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -1
+            }
+        }
+    })
 }
 
 /// 保存用户输入习惯（选过的词的热度、词搭配）到 TSV。返回 0 成功，-1 失败。
@@ -396,21 +431,23 @@ pub unsafe extern "C" fn archtype_engine_save_history(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(path) = (unsafe { cstr_to_str(path) }) else {
-        set_last_error("path is null or not utf8");
-        return -1;
-    };
-    match unsafe { &*engine }.engine.save_history(path) {
-        Ok(()) => 0,
-        Err(e) => {
-            set_last_error(format!("{e:#}"));
-            -1
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
         }
-    }
+        let Some(path) = (unsafe { cstr_to_str(path) }) else {
+            set_last_error("path is null or not utf8");
+            return -1;
+        };
+        match unsafe { &*engine }.engine.save_history(path) {
+            Ok(()) => 0,
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -1
+            }
+        }
+    })
 }
 
 /// 在后台存用户词库（1.11）：在锁里抄一份就返回，写文件在存盘的线程上。返回 0 交出去了，-1 参数不对。
@@ -419,11 +456,11 @@ pub unsafe extern "C" fn archtype_engine_save_user_dict_async(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    unsafe {
+    ffi_guard(-1, || unsafe {
         save_async(engine, path, |engine, path| {
             engine.save_user_dict_async(path)
         })
-    }
+    })
 }
 
 /// 在后台存用户输入习惯（1.11），同 [`archtype_engine_save_user_dict_async`]。
@@ -432,7 +469,9 @@ pub unsafe extern "C" fn archtype_engine_save_history_async(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    unsafe { save_async(engine, path, |engine, path| engine.save_history_async(path)) }
+    ffi_guard(-1, || unsafe {
+        save_async(engine, path, |engine, path| engine.save_history_async(path))
+    })
 }
 
 unsafe fn save_async(
@@ -465,21 +504,23 @@ pub unsafe extern "C" fn archtype_engine_save_wait(
     engine: *mut ArchtypeEngineHandle,
     timeout_ms: c_int,
 ) -> c_int {
-    let Some(handle) = (unsafe { engine.as_ref() }) else {
-        set_last_error("engine is null");
-        return -1;
-    };
-    let timeout = u64::try_from(timeout_ms)
-        .ok()
-        .map(std::time::Duration::from_millis);
-    match handle.engine.save_wait(timeout) {
-        crate::saver::SaveStatus::Done => 0,
-        crate::saver::SaveStatus::Pending => 1,
-        crate::saver::SaveStatus::Failed(e) => {
-            set_last_error(e);
-            -1
+    ffi_guard(-1, || {
+        let Some(handle) = (unsafe { engine.as_ref() }) else {
+            set_last_error("engine is null");
+            return -1;
+        };
+        let timeout = u64::try_from(timeout_ms)
+            .ok()
+            .map(std::time::Duration::from_millis);
+        match handle.engine.save_wait(timeout) {
+            crate::saver::SaveStatus::Done => 0,
+            crate::saver::SaveStatus::Pending => 1,
+            crate::saver::SaveStatus::Failed(e) => {
+                set_last_error(e);
+                -1
+            }
         }
-    }
+    })
 }
 
 /// 读回用户输入习惯，返回条数，-1 表示出错（文件不存在也是 -1）。
@@ -488,21 +529,23 @@ pub unsafe extern "C" fn archtype_engine_load_history(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(path) = (unsafe { cstr_to_str(path) }) else {
-        set_last_error("path is null or not utf8");
-        return -1;
-    };
-    match unsafe { &*engine }.engine.load_history(path) {
-        Ok(n) => n as c_int,
-        Err(e) => {
-            set_last_error(format!("{e:#}"));
-            -1
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
         }
-    }
+        let Some(path) = (unsafe { cstr_to_str(path) }) else {
+            set_last_error("path is null or not utf8");
+            return -1;
+        };
+        match unsafe { &*engine }.engine.load_history(path) {
+            Ok(n) => n as c_int,
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -1
+            }
+        }
+    })
 }
 
 /// 每次输入最多返回多少个整句候选（句首词候选另算）。返回 0 成功，-1 失败。
@@ -511,14 +554,16 @@ pub unsafe extern "C" fn archtype_engine_set_max_candidates(
     engine: *mut ArchtypeEngineHandle,
     max_candidates: u32,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    unsafe { &mut *engine }
-        .engine
-        .set_max_candidates(max_candidates as usize);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        unsafe { &mut *engine }
+            .engine
+            .set_max_candidates(max_candidates as usize);
+        0
+    })
 }
 
 /// 开关按错键纠错（相邻键、两键按反、多按/漏按）。返回 0 成功，-1 失败。
@@ -527,12 +572,14 @@ pub unsafe extern "C" fn archtype_engine_set_typo_correction(
     engine: *mut ArchtypeEngineHandle,
     on: c_int,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    unsafe { &mut *engine }.engine.set_typo_correction(on != 0);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        unsafe { &mut *engine }.engine.set_typo_correction(on != 0);
+        0
+    })
 }
 
 /// 是否也出 CJK 扩展 B 区及以后的单字（ABI 1.9 起，默认不出；通用规范汉字表里的照常）。返回 0 成功，-1 失败。
@@ -541,12 +588,14 @@ pub unsafe extern "C" fn archtype_engine_set_rare_ext_chars(
     engine: *mut ArchtypeEngineHandle,
     on: c_int,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    unsafe { &mut *engine }.engine.set_rare_ext_chars(on != 0);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        unsafe { &mut *engine }.engine.set_rare_ext_chars(on != 0);
+        0
+    })
 }
 
 /// 载入英文词表（每行一个词，或 rime 的 en.dict.yaml），返回累计词条数；失败返回 -1。
@@ -555,21 +604,23 @@ pub unsafe extern "C" fn archtype_engine_load_english(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(path) = (unsafe { cstr_to_str(path) }) else {
-        set_last_error("path is null or not utf8");
-        return -1;
-    };
-    match unsafe { &*engine }.engine.load_english(path) {
-        Ok(n) => n.min(c_int::MAX as usize) as c_int,
-        Err(e) => {
-            set_last_error(format!("{e:#}"));
-            -1
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
         }
-    }
+        let Some(path) = (unsafe { cstr_to_str(path) }) else {
+            set_last_error("path is null or not utf8");
+            return -1;
+        };
+        match unsafe { &*engine }.engine.load_english(path) {
+            Ok(n) => n.min(c_int::MAX as usize) as c_int,
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -1
+            }
+        }
+    })
 }
 
 /// 载入字级神经语言模型（微信输入法的 nlrgpt2_nnlm.bin）。返回字表大小，失败返回 -1。
@@ -578,21 +629,23 @@ pub unsafe extern "C" fn archtype_engine_load_nnlm(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(path) = (unsafe { cstr_to_str(path) }) else {
-        set_last_error("path is null or not utf8");
-        return -1;
-    };
-    match unsafe { &*engine }.engine.load_nnlm(path) {
-        Ok(n) => n.min(c_int::MAX as usize) as c_int,
-        Err(e) => {
-            set_last_error(format!("{e:#}"));
-            -1
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
         }
-    }
+        let Some(path) = (unsafe { cstr_to_str(path) }) else {
+            set_last_error("path is null or not utf8");
+            return -1;
+        };
+        match unsafe { &*engine }.engine.load_nnlm(path) {
+            Ok(n) => n.min(c_int::MAX as usize) as c_int,
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -1
+            }
+        }
+    })
 }
 
 /// 只检查文件是不是读得出来的字级神经语言模型，不载入引擎。返回字表大小，失败返回 -1。
@@ -622,22 +675,24 @@ pub unsafe extern "C" fn archtype_engine_set_domain_lm(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    let Some(handle) = (unsafe { engine.as_mut() }) else {
-        set_last_error("engine handle is null");
-        return -1;
-    };
-    let model = match unsafe { cstr_to_str(path) } {
-        Some(path) if !path.is_empty() => match crate::lm::load_lm(path) {
-            Ok(model) => Some(model),
-            Err(e) => {
-                set_last_error(format!("{e:#}"));
-                return -1;
-            }
-        },
-        _ => None,
-    };
-    handle.engine.set_domain_lm(model);
-    0
+    ffi_guard(-1, || {
+        let Some(handle) = (unsafe { engine.as_mut() }) else {
+            set_last_error("engine handle is null");
+            return -1;
+        };
+        let model = match unsafe { cstr_to_str(path) } {
+            Some(path) if !path.is_empty() => match crate::lm::load_lm(path) {
+                Ok(model) => Some(model),
+                Err(e) => {
+                    set_last_error(format!("{e:#}"));
+                    return -1;
+                }
+            },
+            _ => None,
+        };
+        handle.engine.set_domain_lm(model);
+        0
+    })
 }
 
 /// 开关模糊音（z/zh、an/ang 等）。返回 0 成功，-1 失败。
@@ -646,12 +701,14 @@ pub unsafe extern "C" fn archtype_engine_set_fuzzy(
     engine: *mut ArchtypeEngineHandle,
     on: c_int,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    unsafe { &mut *engine }.engine.set_fuzzy(on != 0);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        unsafe { &mut *engine }.engine.set_fuzzy(on != 0);
+        0
+    })
 }
 
 /// 设置打开的模糊音分组（位掩码：1 z/zh，2 c/ch，4 s/sh，8 n/l，16 f/h，32 r/l，
@@ -661,12 +718,14 @@ pub unsafe extern "C" fn archtype_engine_set_fuzzy_groups(
     engine: *mut ArchtypeEngineHandle,
     groups: u32,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    unsafe { &mut *engine }.engine.set_fuzzy_groups(groups);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        unsafe { &mut *engine }.engine.set_fuzzy_groups(groups);
+        0
+    })
 }
 
 /// 开关双拼（方案用 archtype_engine_set_shuangpin_scheme 选）。返回 0 成功，-1 失败。
@@ -675,12 +734,14 @@ pub unsafe extern "C" fn archtype_engine_set_shuangpin(
     engine: *mut ArchtypeEngineHandle,
     on: c_int,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    unsafe { &mut *engine }.engine.set_shuangpin(on != 0);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        unsafe { &mut *engine }.engine.set_shuangpin(on != 0);
+        0
+    })
 }
 
 /// 选双拼方案：ziranma xiaohe microsoft sogou abc ziguang pinyinjiajia（也认中文名）。
@@ -690,17 +751,20 @@ pub unsafe extern "C" fn archtype_engine_set_shuangpin_scheme(
     engine: *mut ArchtypeEngineHandle,
     name: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(scheme) = unsafe { cstr_to_str(name) }.and_then(crate::shuangpin::Scheme::from_name)
-    else {
-        set_last_error("unknown shuangpin scheme");
-        return -1;
-    };
-    unsafe { &mut *engine }.engine.set_shuangpin_scheme(scheme);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        let Some(scheme) =
+            unsafe { cstr_to_str(name) }.and_then(crate::shuangpin::Scheme::from_name)
+        else {
+            set_last_error("unknown shuangpin scheme");
+            return -1;
+        };
+        unsafe { &mut *engine }.engine.set_shuangpin_scheme(scheme);
+        0
+    })
 }
 
 /// 双拼的简拼（ABI 1.14 起，默认开）：每个键都是声母时（`sm`）也当成只打了声母的简拼（什么）；
@@ -710,21 +774,25 @@ pub unsafe extern "C" fn archtype_engine_set_shuangpin_abbrev(
     engine: *mut ArchtypeEngineHandle,
     on: c_int,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    unsafe { &mut *engine }.engine.set_shuangpin_abbrev(on != 0);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        unsafe { &mut *engine }.engine.set_shuangpin_abbrev(on != 0);
+        0
+    })
 }
 
 /// 这个双拼方案有没有用分号键（微软、搜狗、紫光的 ing）。不认识的方案返回 0。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_shuangpin_uses_semicolon(name: *const c_char) -> c_int {
-    unsafe { cstr_to_str(name) }
-        .and_then(crate::shuangpin::Scheme::from_name)
-        .is_some_and(|s| s.uses_semicolon())
-        .into()
+    ffi_guard(0, || {
+        unsafe { cstr_to_str(name) }
+            .and_then(crate::shuangpin::Scheme::from_name)
+            .is_some_and(|s| s.uses_semicolon())
+            .into()
+    })
 }
 
 /// 双拼时编辑区显示的全拼：vsgo -> zhong'guo。没开双拼返回 NULL。
@@ -734,21 +802,24 @@ pub unsafe extern "C" fn archtype_engine_shuangpin_display(
     engine: *const ArchtypeEngineHandle,
     input: *const c_char,
 ) -> *const c_char {
-    let (Some(engine), Some(input)) = (unsafe { engine.as_ref() }, unsafe { cstr_to_str(input) })
-    else {
-        return ptr::null();
-    };
-    match engine
-        .engine
-        .shuangpin_display(input)
-        .and_then(|s| CString::new(s).ok())
-    {
-        Some(text) => SEGMENTED.with(|slot| {
-            *slot.borrow_mut() = text;
-            slot.borrow().as_ptr()
-        }),
-        None => ptr::null(),
-    }
+    ffi_guard(ptr::null(), || {
+        let (Some(engine), Some(input)) =
+            (unsafe { engine.as_ref() }, unsafe { cstr_to_str(input) })
+        else {
+            return ptr::null();
+        };
+        match engine
+            .engine
+            .shuangpin_display(input)
+            .and_then(|s| CString::new(s).ok())
+        {
+            Some(text) => SEGMENTED.with(|slot| {
+                *slot.borrow_mut() = text;
+                slot.borrow().as_ptr()
+            }),
+            None => ptr::null(),
+        }
+    })
 }
 
 /// 开关繁体输出。返回 0 成功，-1 失败。
@@ -757,12 +828,14 @@ pub unsafe extern "C" fn archtype_engine_set_traditional(
     engine: *mut ArchtypeEngineHandle,
     on: c_int,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    unsafe { &mut *engine }.engine.set_traditional(on != 0);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        unsafe { &mut *engine }.engine.set_traditional(on != 0);
+        0
+    })
 }
 
 /// 载入简繁映射表（简体<TAB>繁体），返回条目数；失败返回 -1。
@@ -771,21 +844,23 @@ pub unsafe extern "C" fn archtype_engine_load_conversion(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(path) = (unsafe { cstr_to_str(path) }) else {
-        set_last_error("path is null or not utf8");
-        return -1;
-    };
-    match unsafe { &*engine }.engine.load_conversion(path) {
-        Ok(n) => n as c_int,
-        Err(e) => {
-            set_last_error(format!("{e:#}"));
-            -1
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
         }
-    }
+        let Some(path) = (unsafe { cstr_to_str(path) }) else {
+            set_last_error("path is null or not utf8");
+            return -1;
+        };
+        match unsafe { &*engine }.engine.load_conversion(path) {
+            Ok(n) => n as c_int,
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -1
+            }
+        }
+    })
 }
 
 /// 载入五笔码表（`wubi86.tsv`：码<TAB>词<TAB>频次），替换上一次载入的，返回条数；失败返回 -1，
@@ -795,21 +870,23 @@ pub unsafe extern "C" fn archtype_engine_load_wubi(
     engine: *mut ArchtypeEngineHandle,
     path: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(path) = (unsafe { cstr_to_str(path) }) else {
-        set_last_error("path is null or not utf8");
-        return -1;
-    };
-    match unsafe { &*engine }.engine.load_wubi(path) {
-        Ok(n) => c_int::try_from(n).unwrap_or(c_int::MAX),
-        Err(e) => {
-            set_last_error(format!("{e:#}"));
-            -1
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
         }
-    }
+        let Some(path) = (unsafe { cstr_to_str(path) }) else {
+            set_last_error("path is null or not utf8");
+            return -1;
+        };
+        match unsafe { &*engine }.engine.load_wubi(path) {
+            Ok(n) => c_int::try_from(n).unwrap_or(c_int::MAX),
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -1
+            }
+        }
+    })
 }
 
 thread_local! {
@@ -872,39 +949,43 @@ pub extern "C" fn archtype_autospace(prev: c_int, next: c_int, flags: c_int) -> 
 /// 全部内置符号（ABI 1.2 起），按内置顺序：工具栏的「符号」面板用。
 #[no_mangle]
 pub extern "C" fn archtype_symbol_list() -> *mut ArchtypeCandidates {
-    let texts: Vec<CString> = crate::symbols::SYMBOLS
-        .iter()
-        .filter_map(|s| CString::new(s.text).ok())
-        .collect();
-    let scores = vec![0.0; texts.len()];
-    Box::into_raw(Box::new(ArchtypeCandidates::plain(texts, scores)))
+    ffi_guard(ptr::null_mut(), || {
+        let texts: Vec<CString> = crate::symbols::SYMBOLS
+            .iter()
+            .filter_map(|s| CString::new(s.text).ok())
+            .collect();
+        let scores = vec![0.0; texts.len()];
+        Box::into_raw(Box::new(ArchtypeCandidates::plain(texts, scores)))
+    })
 }
 
 /// 记下一条剪贴板文字（ABI 1.2 起；只在内存里，最多 20 条，最新的在前，重复的挪到最前）。
 /// 空白、超过 16 KB 的不记。记下返回 1，否则 0。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_clipboard_remember(text: *const c_char) -> c_int {
-    match unsafe { cstr_to_str(text) } {
+    ffi_guard(0, || match unsafe { cstr_to_str(text) } {
         Some(text) => c_int::from(crate::clipboard::remember(text)),
         None => 0,
-    }
+    })
 }
 
 /// 剪贴板历史（ABI 1.2 起），最新的在前。
 #[no_mangle]
 pub extern "C" fn archtype_clipboard_history() -> *mut ArchtypeCandidates {
-    let texts: Vec<CString> = crate::clipboard::history()
-        .into_iter()
-        .filter_map(|t| CString::new(t).ok())
-        .collect();
-    let scores = vec![0.0; texts.len()];
-    Box::into_raw(Box::new(ArchtypeCandidates::plain(texts, scores)))
+    ffi_guard(ptr::null_mut(), || {
+        let texts: Vec<CString> = crate::clipboard::history()
+            .into_iter()
+            .filter_map(|t| CString::new(t).ok())
+            .collect();
+        let scores = vec![0.0; texts.len()];
+        Box::into_raw(Box::new(ArchtypeCandidates::plain(texts, scores)))
+    })
 }
 
 /// 清空剪贴板历史（ABI 1.2 起）。
 #[no_mangle]
 pub extern "C" fn archtype_clipboard_clear() {
-    crate::clipboard::clear();
+    ffi_guard((), crate::clipboard::clear)
 }
 
 /// 自定义词（常用语）按 custom.tsv 里的顺序（ABI 1.2 起）。text 是词（`\n` 等转义原样显示），
@@ -913,26 +994,28 @@ pub extern "C" fn archtype_clipboard_clear() {
 pub unsafe extern "C" fn archtype_engine_custom_phrases(
     engine: *const ArchtypeEngineHandle,
 ) -> *mut ArchtypeCandidates {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return ptr::null_mut();
-    }
-    let mut out = ArchtypeCandidates::plain(Vec::new(), Vec::new());
-    for (code, word) in unsafe { &*engine }.engine.lexicon().custom_phrases() {
-        let (Ok(text), Ok(code), Ok(commit)) = (
-            CString::new(word.as_str()),
-            CString::new(code),
-            CString::new(crate::unescape_custom(&word)),
-        ) else {
-            continue;
-        };
-        out.texts.push(text);
-        out.scores.push(0.0);
-        out.pinyins.push(code);
-        out.consumed.push(0);
-        out.commits.push(commit);
-    }
-    Box::into_raw(Box::new(out))
+    ffi_guard(ptr::null_mut(), || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return ptr::null_mut();
+        }
+        let mut out = ArchtypeCandidates::plain(Vec::new(), Vec::new());
+        for (code, word) in unsafe { &*engine }.engine.lexicon().custom_phrases() {
+            let (Ok(text), Ok(code), Ok(commit)) = (
+                CString::new(word.as_str()),
+                CString::new(code),
+                CString::new(crate::unescape_custom(&word)),
+            ) else {
+                continue;
+            };
+            out.texts.push(text);
+            out.scores.push(0.0);
+            out.pinyins.push(code);
+            out.consumed.push(0);
+            out.commits.push(commit);
+        }
+        Box::into_raw(Box::new(out))
+    })
 }
 
 /// 符号检索。query 为拼音或中文名前缀，结果放在候选结构里（score 恒为 0）。
@@ -941,32 +1024,36 @@ pub unsafe extern "C" fn archtype_symbol_search(
     query: *const c_char,
     limit: usize,
 ) -> *mut ArchtypeCandidates {
-    let Some(query) = (unsafe { cstr_to_str(query) }) else {
-        set_last_error("query is null or not utf8");
-        return ptr::null_mut();
-    };
-    let mut texts = Vec::new();
-    let mut scores = Vec::new();
-    for symbol in crate::symbols::search(query, limit) {
-        match CString::new(symbol.text) {
-            Ok(text) => {
-                texts.push(text);
-                scores.push(0.0);
+    ffi_guard(ptr::null_mut(), || {
+        let Some(query) = (unsafe { cstr_to_str(query) }) else {
+            set_last_error("query is null or not utf8");
+            return ptr::null_mut();
+        };
+        let mut texts = Vec::new();
+        let mut scores = Vec::new();
+        for symbol in crate::symbols::search(query, limit) {
+            match CString::new(symbol.text) {
+                Ok(text) => {
+                    texts.push(text);
+                    scores.push(0.0);
+                }
+                Err(_) => continue,
             }
-            Err(_) => continue,
         }
-    }
-    Box::into_raw(Box::new(ArchtypeCandidates::plain(texts, scores)))
+        Box::into_raw(Box::new(ArchtypeCandidates::plain(texts, scores)))
+    })
 }
 
 /// 候选正好是数字字（零到十）时对应的按键 emoji（「八」-> 8️⃣），别的返回 NULL。
 /// 返回的是静态字符串，不用释放。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_emoji_keycap(text: *const c_char) -> *const c_char {
-    match unsafe { cstr_to_str(text) }.and_then(crate::emoji::keycap_c) {
-        Some(emoji) => emoji.as_ptr(),
-        None => ptr::null(),
-    }
+    ffi_guard(ptr::null(), || {
+        match unsafe { cstr_to_str(text) }.and_then(crate::emoji::keycap_c) {
+            Some(emoji) => emoji.as_ptr(),
+            None => ptr::null(),
+        }
+    })
 }
 
 /// 打字时的 emoji 推荐：text 是首选候选的文字。结果的 text 是显示文字，
@@ -976,26 +1063,28 @@ pub unsafe extern "C" fn archtype_emoji_recommend(
     text: *const c_char,
     limit: usize,
 ) -> *mut ArchtypeCandidates {
-    let Some(text) = (unsafe { cstr_to_str(text) }) else {
-        set_last_error("text is null or not utf8");
-        return ptr::null_mut();
-    };
-    let suggestions = crate::emoji::recommend(text, limit);
-    let mut texts = Vec::new();
-    let mut commits = Vec::new();
-    for suggestion in suggestions {
-        if let (Ok(display), Ok(commit)) = (
-            CString::new(suggestion.display),
-            CString::new(suggestion.commit),
-        ) {
-            texts.push(display);
-            commits.push(commit);
+    ffi_guard(ptr::null_mut(), || {
+        let Some(text) = (unsafe { cstr_to_str(text) }) else {
+            set_last_error("text is null or not utf8");
+            return ptr::null_mut();
+        };
+        let suggestions = crate::emoji::recommend(text, limit);
+        let mut texts = Vec::new();
+        let mut commits = Vec::new();
+        for suggestion in suggestions {
+            if let (Ok(display), Ok(commit)) = (
+                CString::new(suggestion.display),
+                CString::new(suggestion.commit),
+            ) {
+                texts.push(display);
+                commits.push(commit);
+            }
         }
-    }
-    let scores = vec![0.0; texts.len()];
-    let mut out = ArchtypeCandidates::plain(texts, scores);
-    out.commits = commits;
-    Box::into_raw(Box::new(out))
+        let scores = vec![0.0; texts.len()];
+        let mut out = ArchtypeCandidates::plain(texts, scores);
+        out.commits = commits;
+        Box::into_raw(Box::new(out))
+    })
 }
 
 /// 日期、时间候选：key 是触发词（riqi / shijian / xingqi / date / time，可带隔音符），
@@ -1011,31 +1100,35 @@ pub unsafe extern "C" fn archtype_datetime_candidates(
     second: c_int,
     weekday: c_int,
 ) -> *mut ArchtypeCandidates {
-    let Some(key) = (unsafe { cstr_to_str(key) }) else {
-        set_last_error("key is null or not utf8");
-        return ptr::null_mut();
-    };
-    let now = crate::datetime::LocalTime {
-        year,
-        month: month.max(0) as u32,
-        day: day.max(0) as u32,
-        hour: hour.max(0) as u32,
-        minute: minute.max(0) as u32,
-        second: second.max(0) as u32,
-        weekday: weekday.max(0) as u32,
-    };
-    plain_candidates(crate::datetime::candidates(key, &now))
+    ffi_guard(ptr::null_mut(), || {
+        let Some(key) = (unsafe { cstr_to_str(key) }) else {
+            set_last_error("key is null or not utf8");
+            return ptr::null_mut();
+        };
+        let now = crate::datetime::LocalTime {
+            year,
+            month: month.max(0) as u32,
+            day: day.max(0) as u32,
+            hour: hour.max(0) as u32,
+            minute: minute.max(0) as u32,
+            second: second.max(0) as u32,
+            weekday: weekday.max(0) as u32,
+        };
+        plain_candidates(crate::datetime::candidates(key, &now))
+    })
 }
 
 /// V 模式计算器：expr 是 v 后面的算式。算得出来时给「结果」「算式=结果」，
 /// 没写完时只给算式本身。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_calc_candidates(expr: *const c_char) -> *mut ArchtypeCandidates {
-    let Some(expr) = (unsafe { cstr_to_str(expr) }) else {
-        set_last_error("expr is null or not utf8");
-        return ptr::null_mut();
-    };
-    plain_candidates(crate::calc::candidates(expr))
+    ffi_guard(ptr::null_mut(), || {
+        let Some(expr) = (unsafe { cstr_to_str(expr) }) else {
+            set_last_error("expr is null or not utf8");
+            return ptr::null_mut();
+        };
+        plain_candidates(crate::calc::candidates(expr))
+    })
 }
 
 fn plain_candidates(list: Vec<String>) -> *mut ArchtypeCandidates {
@@ -1055,19 +1148,21 @@ pub unsafe extern "C" fn archtype_engine_emoji_search(
     query: *const c_char,
     limit: usize,
 ) -> *mut ArchtypeCandidates {
-    let Some(query) = (unsafe { cstr_to_str(query) }) else {
-        set_last_error("query is null or not utf8");
-        return ptr::null_mut();
-    };
-    let engine = unsafe { engine.as_ref() }.map(|handle| &handle.engine);
-    let results = crate::emoji::panel_search(engine, query, limit);
-    let texts: Vec<CString> = results
-        .into_iter()
-        .take(limit.max(1))
-        .filter_map(|t| CString::new(t).ok())
-        .collect();
-    let scores = vec![0.0; texts.len()];
-    Box::into_raw(Box::new(ArchtypeCandidates::plain(texts, scores)))
+    ffi_guard(ptr::null_mut(), || {
+        let Some(query) = (unsafe { cstr_to_str(query) }) else {
+            set_last_error("query is null or not utf8");
+            return ptr::null_mut();
+        };
+        let engine = unsafe { engine.as_ref() }.map(|handle| &handle.engine);
+        let results = crate::emoji::panel_search(engine, query, limit);
+        let texts: Vec<CString> = results
+            .into_iter()
+            .take(limit.max(1))
+            .filter_map(|t| CString::new(t).ok())
+            .collect();
+        let scores = vec![0.0; texts.len()];
+        Box::into_raw(Box::new(ArchtypeCandidates::plain(texts, scores)))
+    })
 }
 
 /// 选中后上屏的文字：emoji 推荐的结果可能和显示的不一样，其他候选就是 text。越界返回 NULL。
@@ -1090,19 +1185,21 @@ pub unsafe extern "C" fn archtype_engine_record_selection_ex(
     word: *const c_char,
     pinyin: *const c_char,
 ) -> c_int {
-    if engine.is_null() {
-        set_last_error("engine is null");
-        return -1;
-    }
-    let Some(word) = (unsafe { cstr_to_str(word) }) else {
-        set_last_error("word is null or not utf8");
-        return -1;
-    };
-    let pinyin = unsafe { cstr_to_str(pinyin) }.filter(|p| !p.is_empty());
-    unsafe { &*engine }
-        .engine
-        .record_selection_with_pinyin(word, pinyin);
-    0
+    ffi_guard(-1, || {
+        if engine.is_null() {
+            set_last_error("engine is null");
+            return -1;
+        }
+        let Some(word) = (unsafe { cstr_to_str(word) }) else {
+            set_last_error("word is null or not utf8");
+            return -1;
+        };
+        let pinyin = unsafe { cstr_to_str(pinyin) }.filter(|p| !p.is_empty());
+        unsafe { &*engine }
+            .engine
+            .record_selection_with_pinyin(word, pinyin);
+        0
+    })
 }
 
 /// 候选数量。
@@ -1179,18 +1276,20 @@ pub unsafe extern "C" fn archtype_segment_input(
     input: *const c_char,
     pinyin: *const c_char,
 ) -> *const c_char {
-    let (Some(input), Some(pinyin)) = (unsafe { cstr_to_str(input) }, unsafe {
-        cstr_to_str(pinyin)
-    }) else {
-        return ptr::null();
-    };
-    match crate::preedit::segment_input(input, pinyin).and_then(|s| CString::new(s).ok()) {
-        Some(text) => SEGMENTED.with(|slot| {
-            *slot.borrow_mut() = text;
-            slot.borrow().as_ptr()
-        }),
-        None => ptr::null(),
-    }
+    ffi_guard(ptr::null(), || {
+        let (Some(input), Some(pinyin)) = (unsafe { cstr_to_str(input) }, unsafe {
+            cstr_to_str(pinyin)
+        }) else {
+            return ptr::null();
+        };
+        match crate::preedit::segment_input(input, pinyin).and_then(|s| CString::new(s).ok()) {
+            Some(text) => SEGMENTED.with(|slot| {
+                *slot.borrow_mut() = text;
+                slot.borrow().as_ptr()
+            }),
+            None => ptr::null(),
+        }
+    })
 }
 
 thread_local! {
@@ -1205,21 +1304,23 @@ pub unsafe extern "C" fn archtype_custom_code(
     text: *const c_char,
     pinyin_only: c_int,
 ) -> *const c_char {
-    let Some(text) = (unsafe { cstr_to_str(text) }) else {
-        return ptr::null();
-    };
-    let code = if pinyin_only != 0 {
-        crate::lexicon::normalize_pinyin(text)
-    } else {
-        crate::lexicon::normalize_code(text)
-    };
-    match code.and_then(|s| CString::new(s).ok()) {
-        Some(code) => CUSTOM_CODE.with(|slot| {
-            *slot.borrow_mut() = code;
-            slot.borrow().as_ptr()
-        }),
-        None => ptr::null(),
-    }
+    ffi_guard(ptr::null(), || {
+        let Some(text) = (unsafe { cstr_to_str(text) }) else {
+            return ptr::null();
+        };
+        let code = if pinyin_only != 0 {
+            crate::lexicon::normalize_pinyin(text)
+        } else {
+            crate::lexicon::normalize_code(text)
+        };
+        match code.and_then(|s| CString::new(s).ok()) {
+            Some(code) => CUSTOM_CODE.with(|slot| {
+                *slot.borrow_mut() = code;
+                slot.borrow().as_ptr()
+            }),
+            None => ptr::null(),
+        }
+    })
 }
 
 /// 在词库原文（拼音<TAB>词<TAB>频次）里猜词的拼音，整理成空格分开的音节；猜不出返回 NULL。
@@ -1230,20 +1331,22 @@ pub unsafe extern "C" fn archtype_guess_pinyin(
     len: usize,
     word: *const c_char,
 ) -> *const c_char {
-    let Some(word) = (unsafe { cstr_to_str(word) }) else {
-        return ptr::null();
-    };
-    if lexicon.is_null() || len == 0 {
-        return ptr::null();
-    }
-    let lexicon = unsafe { std::slice::from_raw_parts(lexicon.cast::<u8>(), len) };
-    match crate::lexicon::guess_pinyin(lexicon, word).and_then(|s| CString::new(s).ok()) {
-        Some(code) => CUSTOM_CODE.with(|slot| {
-            *slot.borrow_mut() = code;
-            slot.borrow().as_ptr()
-        }),
-        None => ptr::null(),
-    }
+    ffi_guard(ptr::null(), || {
+        let Some(word) = (unsafe { cstr_to_str(word) }) else {
+            return ptr::null();
+        };
+        if lexicon.is_null() || len == 0 {
+            return ptr::null();
+        }
+        let lexicon = unsafe { std::slice::from_raw_parts(lexicon.cast::<u8>(), len) };
+        match crate::lexicon::guess_pinyin(lexicon, word).and_then(|s| CString::new(s).ok()) {
+            Some(code) => CUSTOM_CODE.with(|slot| {
+                *slot.borrow_mut() = code;
+                slot.borrow().as_ptr()
+            }),
+            None => ptr::null(),
+        }
+    })
 }
 
 /// 最近一次错误。返回的指针在下一次调用本 API 前有效。
@@ -1404,5 +1507,15 @@ mod toolbar_tests {
         let symbols = unsafe { texts(archtype_symbol_list()) };
         assert_eq!(symbols.len(), crate::symbols::SYMBOLS.len());
         assert_eq!(symbols[0].0, "，");
+    }
+
+    #[test]
+    fn ffi_guard_catches_panic_and_records_error() {
+        let out = ffi_guard(-1, || -> c_int { panic!("boom") });
+        assert_eq!(out, -1);
+        let msg = unsafe { CStr::from_ptr(archtype_last_error()) }
+            .to_str()
+            .unwrap();
+        assert!(msg.contains("boom"), "last_error={msg}");
     }
 }

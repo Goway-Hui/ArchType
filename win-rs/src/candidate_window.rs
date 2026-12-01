@@ -36,7 +36,7 @@ const WM_ARCHTYPE_CLICK: u32 = WM_APP + 1;
 const CLASS_NAME: PCWSTR = w!("ArchTypeCandidate");
 
 thread_local! {
-    static WINDOW: RefCell<Option<CandidateWindow>> = RefCell::new(None);
+    static WINDOW: RefCell<Option<CandidateWindow>> = const { RefCell::new(None) };
 }
 
 struct CandidateWindow {
@@ -183,20 +183,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xffff) as i16 as isize;
             let y = ((lparam.0 >> 16) & 0xffff) as i16 as isize;
-            let _ = PostMessageW(
-                hwnd,
-                WM_ARCHTYPE_CLICK,
-                WPARAM(x as usize),
-                LPARAM(y as isize),
-            );
+            let _ = PostMessageW(hwnd, WM_ARCHTYPE_CLICK, WPARAM(x as usize), LPARAM(y));
             LRESULT(0)
         }
         WM_ARCHTYPE_CLICK => {
             let index = WINDOW.with(|slot| {
                 let slot = slot.borrow();
-                let Some(window) = slot.as_ref() else {
-                    return None;
-                };
+                let window = slot.as_ref()?;
                 if window.hwnd != hwnd {
                     return None;
                 }

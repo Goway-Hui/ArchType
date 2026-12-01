@@ -500,7 +500,7 @@ impl Config {
                 continue;
             };
             let key = key.trim();
-            let value = unquote(value.trim());
+            let value = archtype_net::ini::unquote(value.trim());
             if key == "Shuangpin" {
                 // 0.3.12 及以前的双拼开关：只在没有 InputScheme 时算
                 old_shuangpin = value == "True";
@@ -806,37 +806,11 @@ impl Config {
         })
     }
 
-    /// 把 archtype.conf 里的一项改成 value（别的行、注释、顺序都不动；没有就加在最后）。
+    /// 把 archtype.conf 里的一项改成 value（别的行、注释、顺序、分组都不动；没有就插在首个分组前）。
     ///
-    /// 和设置界面的 `set_key` 一样：只动这一行，不改文件里其它内容。
+    /// 与命令行、设置界面共用 `archtype_net::ini::set_key_in_file`。
     pub fn set_key_in_file(path: &std::path::Path, key: &str, value: &str) -> bool {
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        let mut out = String::new();
-        let mut done = false;
-        for line in text.lines() {
-            let trimmed = line.trim();
-            let is_key = !trimmed.starts_with('#')
-                && !trimmed.starts_with(';')
-                && !trimmed.starts_with('[')
-                && trimmed
-                    .split_once('=')
-                    .map(|(k, _)| k.trim() == key)
-                    .unwrap_or(false);
-            if is_key && !done {
-                out.push_str(&format!("{key}={value}\n"));
-                done = true;
-            } else {
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-        if !done {
-            out.push_str(&format!("{key}={value}\n"));
-        }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        std::fs::write(path, out).is_ok()
+        archtype_net::ini::set_key_in_file(path, key, value)
     }
 
     /// 模糊音分组的位掩码（和核心的 fuzzy 分组一致）。
@@ -958,14 +932,6 @@ fn set_bool(target: &mut bool, value: &str) {
 /// 枚举值区分大小写，和 fcitx5 一样（Horizontal 不认）；不认识返回 None，保持默认。
 fn match_name(value: &str, names: &[&str]) -> Option<String> {
     names.iter().find(|n| **n == value).map(|n| n.to_string())
-}
-
-fn unquote(value: &str) -> String {
-    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
-        value[1..value.len() - 1].to_string()
-    } else {
-        value.to_string()
-    }
 }
 
 fn format_number(value: f64) -> String {
@@ -1206,5 +1172,28 @@ mod tests {
         assert_eq!(mask & fuzzy_groups::UN, fuzzy_groups::UN);
         assert_eq!(mask & fuzzy_groups::AN_AI, fuzzy_groups::AN_AI);
         assert_eq!(mask & fuzzy_groups::ZH, fuzzy_groups::ZH);
+    }
+
+    #[test]
+    fn read_rules_cases_match_the_spec() {
+        let spec_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spec/config.json");
+        let text = std::fs::read_to_string(&spec_path).expect("读 spec/config.json");
+        let spec: serde_json::Value = serde_json::from_str(&text).expect("spec 是 JSON");
+        let cases = spec["readRules"]["cases"]["items"]
+            .as_array()
+            .expect("readRules.cases.items");
+        for case in cases {
+            let file = case["file"].as_str().expect("case.file");
+            let config = Config::parse(file);
+            for (key, expect) in case["expect"].as_object().expect("case.expect") {
+                let expect = expect.as_str().expect("expect str");
+                assert_eq!(
+                    config.value(key).as_deref(),
+                    Some(expect),
+                    "readRules 用例失败：file={file:?}, key={key}"
+                );
+            }
+        }
     }
 }
