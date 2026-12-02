@@ -879,6 +879,8 @@ jobs:
           if (-not (Test-Path $shortcut)) { throw "开始菜单快捷方式没创建：$shortcut" }
           reg query "HKCR\CLSID\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\InprocServer32"
           if ($LASTEXITCODE -ne 0) { throw "COM 注册没写进去" }
+          reg query "HKCR\CLSID\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\Implemented Categories\{34745C63-B2F0-4784-8B67-5E12C8701A31}"
+          if ($LASTEXITCODE -ne 0) { throw "64 位 Implemented Categories 没写进去" }
           reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\LanguageProfile\0x00000804\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}"
           if ($LASTEXITCODE -ne 0) { throw "CTF TIP 0804 Profile 没写进去" }
           reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\LanguageProfile\0x00000404\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}"

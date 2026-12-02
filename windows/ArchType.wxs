@@ -80,8 +80,10 @@
               <RegistryValue Type="string" Value="[INSTALLDIR]archtype_tsf32.dll" />
               <RegistryValue Name="ThreadingModel" Type="string" Value="Apartment" />
             </RegistryKey>
-            <RegistryKey Key="Implemented Categories\{34745C63-B2F0-4784-8B67-5E12C8701A31}" />
-            <RegistryKey Key="Implemented Categories\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}" />
+            <RegistryKey Key="Implemented Categories\{34745C63-B2F0-4784-8B67-5E12C8701A31}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
           </RegistryKey>
           <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}">
             <RegistryValue Name="Enable" Type="integer" Value="1" />
@@ -110,8 +112,10 @@
               <RegistryValue Type="string" Value="[INSTALLDIR]archtype_tsf.dll" />
               <RegistryValue Name="ThreadingModel" Type="string" Value="Apartment" />
             </RegistryKey>
-            <RegistryKey Key="Implemented Categories\{34745C63-B2F0-4784-8B67-5E12C8701A31}" />
-            <RegistryKey Key="Implemented Categories\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}" />
+            <RegistryKey Key="Implemented Categories\{34745C63-B2F0-4784-8B67-5E12C8701A31}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
           </RegistryKey>
           <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}">
             <RegistryValue Name="Enable" Type="integer" Value="1" />
