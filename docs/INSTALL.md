@@ -324,7 +324,7 @@ fcitx5 其他全局快捷键（`EnumerateForwardKeys` 等）里也不要放单�
 ### 维护：先发预发布
 
 `v*` 的 tag 打在 main 上的提交才发成正式版（成为 Latest）；打在别处（比如 pre-release 分支的提交）时，
-发布 job 发成 GitHub 的 pre-release，不发 Telegram、不动 `release` 分支、不开 Nix 词库 PR。
+发布 job 发成 GitHub 的 pre-release，不动 `release` 分支、不开 Nix 词库 PR。
 设置界面和 `install.sh` 的检查更新都只认 `releases/latest`，普通用户拿不到预发布；
 自己测时指定版本装（Release 说明的开头有这条命令）：
 

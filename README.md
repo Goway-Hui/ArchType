@@ -16,8 +16,6 @@
 
 [安装](#安装) · [使用](#使用) · [设置](#设置) · [更多文档](#更多文档) · [常见问题](#常见问题) · [工作原理](#工作原理) · [参与开发](#参与开发)
 
-[![加入 Telegram 交流群](https://img.shields.io/badge/%E5%8A%A0%E5%85%A5%20Telegram%20%E4%BA%A4%E6%B5%81%E7%BE%A4-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/+Kxk-4VkXIS9lODM1)
-
 <table>
 <tr>
 <td align="center" width="50%"><video src="https://github.com/user-attachments/assets/b9ee2854-3718-461b-a58c-0a0e72f78253" controls muted width="100%"></video></td>
