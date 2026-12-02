@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "archtype-lexicon"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "archtype-net",
  "serde_json",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "archtype-net"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "sha2",
 ]

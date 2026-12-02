@@ -995,12 +995,9 @@ jobs:
           cat > notes.md <<EOF
           ## 这一版要注意
 
-          - **Windows 安装与升级修复**：MSI 改为打包完整的「ArchType 设置」主程序与 \`nsh/\` 运行目录并创建开始菜单快捷方式；修复 32 位应用找不到词库、64/32 位 \`Implemented Categories\` 未创建、繁中/新加坡 \`LanguageProfile\` 缺失、Active Setup 升级不重跑与覆盖升级误删条目；应用内更新改为 UAC 提权安装并识别 \`3010\` 需重启生效状态；新增 \`archtype --settings\`。
-          - **Windows 运行与设置完善**：TSF 改为 Win32 \`SetTimer\` 消除忙等循环并恢复 \`wake_after_ms\`（双击 Shift 防误触、互译防抖）；补齐 Windows 打字统计键码映射及设置界面 Windows 平台支持（字号、设备检测等）。
-          - **macOS 完善**：密码框拦截学习与翻译、补齐 \`wake_after_ms\` 定时器与 Shift 修饰键帧处理、支持自动配对移光标与删右标点（含辅助功能权限检测）；发布 \`SHA256SUMS\` 补齐 macOS \`.pkg\` / \`.zip\` 校验和。
-          - **设置界面与离线翻译**：按操作系统和 CPU 架构自动匹配官方 \`llama-server\` 压缩包；补齐双拼简拼开关并修复候选排布默认值与 INI 分组/转义读写；\`settings-nsh\` / \`cli\` / \`shell\` 统一复用共享 \`archtype-net\` 与 \`archtype-lexicon\`。
-          - **核心引擎与稳定性**：修复 C ABI 翻译后端内存别名问题并为全部 C ABI 入口加入 panic 防护；消除单键重复建图并显式化候选分层，用户词库查词改为 O(1)，离线语音改用常驻线程池。
-          - 工程：配置契约测试完整覆盖 \`settings-nsh\` 与 Windows（702 项）；4 个 workspace 统一接入 \`rustfmt\` 与 \`clippy -D warnings\`；Windows CI 补齐安装、卸载、注册表与自检端到端断言。
+          - **Windows 词库只读共享内存映射与缓存**：Windows 端词库缓存改用 Win32 \`CreateFileMappingW\` + \`MapViewOfFile\` 只读内存映射，多个宿主进程（如浏览器、编辑器、聊天软件）同时加载时共享同一份词库物理内存页，不再各自把词库解析到私有堆里；补齐 \`%LOCALAPPDATA%\\ArchType\\cache\` 缓存目录发现，并采用带源大小与修改时间的版本化 \`.wcache\` 文件名及旧缓存清理，避免词库更新时与运行中进程发生文件锁冲突。
+          - **NixOS 图形设置同步**：\`nix/package.nix\` 图形设置界面预编译包更新到 \`0.9.4\`（同步 \`x86_64-linux\` 与 \`aarch64-linux\` 官方包 SRI 校验和）。
+          - 工程：将原近 6000 行的 \`core/src/lib.rs\` 拆分为 \`lib.rs\`、\`query.rs\`、\`compose.rs\` 与 \`tests.rs\` 子模块，保持全部公开 API 与排序行为不变。
 
           ## 安装（Windows、Ubuntu / Debian、deepin、Arch Linux、Fedora、NixOS）
 
