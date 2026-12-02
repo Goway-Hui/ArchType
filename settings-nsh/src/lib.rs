@@ -1170,16 +1170,49 @@ fn windows_update_install(release: String) -> bool {
             }
         }
         update_set_state("installing".to_string());
-        let status = std::process::Command::new("msiexec")
-            .args(["/i", &msi.to_string_lossy(), "/qn", "/norestart"])
-            .status();
-        match status {
-            Ok(status) if status.success() => update_set_state(format!("done:{version}")),
-            Ok(_) => update_set_state("error:MSI 安装没有完成".to_string()),
+        match run_msi_elevated(&msi) {
+            Ok(0) => update_set_state(format!("done:{version}")),
+            // 3010 = ERROR_SUCCESS_REBOOT_REQUIRED：TSF DLL 正被宿主占用，已排队待重启/注销替换
+            Ok(3010) => update_set_state(format!("done:{version}（请注销或重启电脑后生效）")),
+            Ok(1602) => update_set_state("error:已取消 MSI 安装".to_string()),
+            Ok(code) => update_set_state(format!("error:MSI 安装未完成（退出码 {code}）")),
             Err(error) => update_set_state(format!("error:启动 MSI 安装失败：{error}")),
         }
     });
     true
+}
+
+/// 通过 UAC（`runas`）提权运行 `msiexec /i <msi> /qb /norestart` 并等待安装结束，返回退出码。
+#[cfg(windows)]
+fn run_msi_elevated(msi: &std::path::Path) -> Result<u32, String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, PCWSTR};
+
+    let params = HSTRING::from(format!("/i \"{}\" /qb /norestart", msi.display()));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: windows::core::w!("runas"),
+        lpFile: windows::core::w!("msiexec.exe"),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut info).map_err(|err| err.to_string())?;
+        if info.hProcess.is_invalid() {
+            return Err("未拿到 msiexec 进程句柄".to_string());
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut exit_code = 1u32;
+        let query = GetExitCodeProcess(info.hProcess, &mut exit_code);
+        let _ = CloseHandle(info.hProcess);
+        query.map_err(|err| err.to_string())?;
+        Ok(exit_code)
+    }
 }
 
 #[module]

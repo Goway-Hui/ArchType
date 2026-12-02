@@ -29,6 +29,7 @@ fn main() {
             }
         }
         "--install-update" => std::process::exit(install_update()),
+        "--settings" => std::process::exit(open_settings(std::env::args().nth(2).as_deref())),
         "--mode" => {
             let mode = std::env::args().nth(2).unwrap_or_else(|| "toggle".into());
             let path = archtype_tsf::paths::support_dir().join("mode-request");
@@ -54,7 +55,7 @@ fn main() {
         }
         _ => {
             println!(
-                "用法：archtype <--register|--unregister|--selftest|--version|\
+                "用法：archtype <--register|--unregister|--selftest|--settings [页面]|--version|\
                  --check-update|--install-update|\
                  --install-lexicon [wanxiang|文件.tar.gz]|--use-lexicon rime-ice|wanxiang|\
                  --mode zh|en|translate|toggle|--enable-profile|--disable-profile>"
@@ -106,11 +107,16 @@ fn install_update() -> i32 {
     };
     println!("下载完成：{}", msi.display());
     match std::process::Command::new("msiexec")
-        .args(["/i", &msi.to_string_lossy(), "/qn", "/norestart"])
+        .args(["/i", &msi.to_string_lossy(), "/qb", "/norestart"])
         .status()
     {
-        Ok(status) if status.success() => {
+        Ok(status) if status.code() == Some(0) => {
             println!("已安装 {latest}");
+            0
+        }
+        // 3010 = ERROR_SUCCESS_REBOOT_REQUIRED：TSF DLL 正被宿主占用，已排队待重启/注销替换
+        Ok(status) if status.code() == Some(3010) => {
+            println!("已安装 {latest}（需要注销或重启电脑后生效）");
             0
         }
         Ok(status) => {
@@ -119,6 +125,26 @@ fn install_update() -> i32 {
         }
         Err(error) => {
             eprintln!("跑不了 msiexec：{error}");
+            1
+        }
+    }
+}
+
+/// 打开「ArchType 设置.exe」（与 macOS 的 `ArchType --settings [页面]` 对齐）。
+fn open_settings(page: Option<&str>) -> i32 {
+    let exe = archtype_tsf::paths::install_dir().join("ArchType 设置.exe");
+    if !exe.is_file() {
+        eprintln!("找不到设置程序：{}", exe.display());
+        return 1;
+    }
+    let mut cmd = std::process::Command::new(&exe);
+    if let Some(page) = page {
+        cmd.arg("--page").arg(page);
+    }
+    match cmd.spawn() {
+        Ok(_) => 0,
+        Err(error) => {
+            eprintln!("启动设置失败：{error}");
             1
         }
     }

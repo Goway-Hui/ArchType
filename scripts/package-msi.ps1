@@ -1,48 +1,67 @@
-# 打 Windows 安装包（MSI）：先编 TSF DLL 与 ArchType.exe，再用 WiX v4 打包。
+﻿# 打 Windows 安装包（MSI）：先编 TSF DLL 与 ArchType.exe，再用 WiX v5 打包。
 #
 # 用法（在 Windows runner 上）：
-#   scripts/package-msi.ps1 -Version 0.8.0 -DataDir dist/data -OutDir dist/windows
-# 需要：Rust（x86_64-pc-windows-msvc）、WiX 4（dotnet tool install --global wix）。
+#   scripts/package-msi.ps1 -Version 0.9.3 -DataDir dist/data -X86Dir win-rs/target/i686-pc-windows-msvc/release -SettingsDir "settings-nsh/.nsh/out/ArchType 设置" -OutDir dist/windows
+# 需要：Rust（x86_64-pc-windows-msvc）、WiX 5（dotnet tool install --global wix --version 5.*）。
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$DataDir,
-    # 32 位 DLL（i686-pc-windows-msvc 的 release 目录）；不给就只装 64 位
+    # 32 位 DLL（i686-pc-windows-msvc 的 release 目录）
     [string]$X86Dir = "",
-    # nsh 打出来的设置界面 exe；不给就不带设置界面
-    [string]$SettingsExe = "",
-    [string]$OutDir = "dist/windows"
+    # nsh package 产出的应用目录（包含 "ArchType 设置.exe" 与 nsh\ 子目录）；留空则不带设置界面
+    [string]$SettingsDir = "",
+    [string]$OutDir = "dist/windows",
+    # CI 已提前编好 win-rs 时跳过重复编译
+    [switch]$SkipBuild
 )
 $ErrorActionPreference = "Stop"
 
 if (-not (Test-Path $DataDir)) { throw "找不到数据目录 $DataDir（CI 的 data 任务会产出）" }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-cargo build --release --manifest-path win-rs/Cargo.toml
-if ($LASTEXITCODE -ne 0) { throw "win-rs 编译失败" }
+if (-not $SkipBuild) {
+    cargo build --release --manifest-path win-rs/Cargo.toml
+    if ($LASTEXITCODE -ne 0) { throw "win-rs 编译失败" }
+}
 
 $source = (Resolve-Path "win-rs/target/release").Path
 $data = (Resolve-Path $DataDir).Path
 $repo = (Get-Location).Path
 $wixArgs = @()
+
 if ($X86Dir -ne "") {
     if (-not (Test-Path "$X86Dir\archtype_tsf.dll")) { throw "32 位 DLL 不在 $X86Dir" }
     $wixArgs += @("-d", "X86Dir=$((Resolve-Path $X86Dir).Path)")
 } else {
-    # 没给 32 位：让 .wxs 里 32 位组件用 64 位 DLL（构建仍通过，但不注册 32 位视图时会有问题）
     throw "必须提供 32 位 DLL（-X86Dir）；Windows 的 32 位应用需要它"
 }
-if ($SettingsExe -ne "") {
-    if (-not (Test-Path $SettingsExe)) { throw "设置界面 exe 不存在：$SettingsExe" }
-    $wixArgs += @("-d", "SettingsExe=$((Resolve-Path $SettingsExe).Path)")
+
+if ($SettingsDir -ne "") {
+    if (-not (Test-Path $SettingsDir -PathType Container)) { throw "设置界面目录不存在：$SettingsDir" }
+    $resolvedSettings = (Resolve-Path $SettingsDir).Path
+    $settingsExe = Join-Path $resolvedSettings "ArchType 设置.exe"
+    $nshBundle = Join-Path $resolvedSettings "nsh\bundle.nshc"
+    $nshAppJson = Join-Path $resolvedSettings "nsh\app.json"
+    if (-not (Test-Path $settingsExe -PathType Leaf)) { throw "缺少设置主程序：$settingsExe" }
+    if (-not (Test-Path $nshBundle -PathType Leaf)) { throw "缺少 nsh 界面字节码：$nshBundle" }
+    if (-not (Test-Path $nshAppJson -PathType Leaf)) { throw "缺少 nsh 应用清单：$nshAppJson" }
+    $wixArgs += @("-d", "SettingsDir=$resolvedSettings")
 } else {
-    $wixArgs += @("-d", "SettingsExe=")
+    $wixArgs += @("-d", "SettingsDir=")
 }
+
+# Active Setup 的 Version 必须用逗号分隔四段整数（0,9,3,0），写点号会被 Windows 截断为 0,0 导致升级不重跑
+$numericParts = @($Version -replace '[^0-9.].*$', '' -split '\.' | Where-Object { $_ -ne '' })
+while ($numericParts.Count -lt 4) { $numericParts += '0' }
+$activeSetupVersion = ($numericParts[0..3] -join ',')
+
 $msi = Join-Path (Resolve-Path $OutDir).Path "ArchType-$Version-x64.msi"
 
 # 每个 -d 的值都要单独引用：路径里有空格、或者写成 (Get-Location).Path 时，
 # PowerShell 会把括号当字面量传给 wix，wix 就把它当成输入文件了
 wix build -arch x64 -o "$msi" `
     -d "Version=$Version" `
+    -d "ActiveSetupVersion=$activeSetupVersion" `
     -d "SourceDir=$source" `
     -d "DataDir=$data" `
     -d "RepoDir=$repo" `

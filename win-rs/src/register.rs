@@ -8,16 +8,25 @@
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR,
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HMODULE, WIN32_ERROR,
 };
-use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+};
+#[cfg(target_arch = "x86_64")]
+use windows::Win32::System::Registry::KEY_WOW64_32KEY;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW,
     RegSetValueExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
-    KEY_WRITE, REG_CREATE_KEY_DISPOSITION, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    KEY_WRITE, REG_CREATE_KEY_DISPOSITION, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS,
+    REG_SZ,
 };
 
 use crate::{CLSID_TEXTSERVICE, GUID_KEYBOARD_CAT, GUID_PROFILE, GUID_TEXTSERVICE_CAT};
+
+/// 注册到 `LanguageProfile` 的中文区域 LCID，与 [`language_id_for`] 对应。
+const CHINESE_LCIDS: [u16; 5] = [0x0804, 0x1004, 0x0404, 0x0C04, 0x1404];
 
 fn guid_string(guid: &windows::core::GUID) -> String {
     let d = &guid.data4;
@@ -31,77 +40,155 @@ const TIP_KEY: &str = r"SOFTWARE\Microsoft\CTF\TIP";
 /// 当前用户的输入法列表（每个语言一个子键）。
 const USER_PROFILE_KEY: &str = r"Control Panel\International\User Profile";
 
-pub fn register() -> Result<(), String> {
-    let dll = dll_path()?;
+fn category_key(clsid_key: &str, category_guid: &windows::core::GUID) -> String {
+    format!(
+        r"{clsid_key}\Implemented Categories\{}",
+        guid_string(category_guid)
+    )
+}
+
+fn language_profile_key(tip: &str, lcid: u16, profile: &str) -> String {
+    format!(r"{tip}\LanguageProfile\0x{lcid:08x}\{profile}")
+}
+
+fn register_view(
+    dll: &str,
+    install: &str,
+    extra_flags: REG_SAM_FLAGS,
+    with_profiles: bool,
+) -> Result<(), String> {
     let clsid = guid_string(&CLSID_TEXTSERVICE);
     let profile = guid_string(&GUID_PROFILE);
+    let access = KEY_WRITE | extra_flags;
 
     let clsid_key = format!(r"CLSID\{clsid}");
-    check(set_sz(HKEY_CLASSES_ROOT, &clsid_key, "", "ArchType 拼音"))?;
-    check(set_sz(
+    check(set_sz_with(
+        HKEY_CLASSES_ROOT,
+        &clsid_key,
+        "",
+        "ArchType 拼音",
+        access,
+    ))?;
+    check(set_sz_with(
         HKEY_CLASSES_ROOT,
         &format!(r"{clsid_key}\InprocServer32"),
         "",
-        &dll,
+        dll,
+        access,
     ))?;
-    check(set_sz(
+    check(set_sz_with(
         HKEY_CLASSES_ROOT,
         &format!(r"{clsid_key}\InprocServer32"),
         "ThreadingModel",
         "Apartment",
+        access,
     ))?;
-    check(set_sz(
+    check(set_sz_with(
         HKEY_CLASSES_ROOT,
-        &format!(
-            r"{clsid_key}\Implemented Categories\{{{}}}",
-            guid_string(&GUID_TEXTSERVICE_CAT)
-        ),
+        &category_key(&clsid_key, &GUID_TEXTSERVICE_CAT),
         "",
         "",
+        access,
     ))?;
-    check(set_sz(
+    check(set_sz_with(
         HKEY_CLASSES_ROOT,
-        &format!(
-            r"{clsid_key}\Implemented Categories\{{{}}}",
-            guid_string(&GUID_KEYBOARD_CAT)
-        ),
+        &category_key(&clsid_key, &GUID_KEYBOARD_CAT),
         "",
         "",
+        access,
     ))?;
 
     let tip = format!(r"{TIP_KEY}\{clsid}");
-    check(set_dword(HKEY_LOCAL_MACHINE, &tip, "Enable", 1))?;
-    check(set_sz(
+    check(set_dword_with(
         HKEY_LOCAL_MACHINE,
-        &format!(r"{tip}\LanguageProfile\0x00000804\{{{profile}}}"),
-        "Description",
-        "ArchType 拼音",
+        &tip,
+        "Enable",
+        1,
+        access,
     ))?;
+    if with_profiles {
+        for lcid in CHINESE_LCIDS {
+            let lp = language_profile_key(&tip, lcid, &profile);
+            check(set_sz_with(
+                HKEY_LOCAL_MACHINE,
+                &lp,
+                "Description",
+                "ArchType 拼音",
+                access,
+            ))?;
+            check(set_dword_with(HKEY_LOCAL_MACHINE, &lp, "Enable", 1, access))?;
+        }
+    }
 
-    let install = std::path::Path::new(&dll)
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    check(set_sz(
+    check(set_sz_with(
         HKEY_LOCAL_MACHINE,
         r"SOFTWARE\ArchType",
         "InstallDir",
-        &install,
+        install,
+        access,
     ))?;
     Ok(())
 }
 
+pub fn register() -> Result<(), String> {
+    let dll = dll_path()?;
+    let install = std::path::Path::new(&dll)
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    register_view(&dll, &install, REG_SAM_FLAGS(0), true)?;
+
+    // x64 下同目录带有 32 位 DLL 时，一并写进 WOW6432Node 供 32 位应用加载
+    #[cfg(target_arch = "x86_64")]
+    {
+        let dll32 = std::path::Path::new(&install).join("archtype_tsf32.dll");
+        if dll32.is_file() {
+            let dll32_str = dll32.to_string_lossy().to_string();
+            register_view(&dll32_str, &install, KEY_WOW64_32KEY, false)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "x86_64")]
+fn delete_tree_wow64_32(root: HKEY, path: &str) {
+    let path_w = crate::paths::wide(path);
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(
+            root,
+            PCWSTR(path_w.as_ptr()),
+            0,
+            KEY_WRITE | KEY_WOW64_32KEY,
+            &mut key,
+        ) == ERROR_SUCCESS
+        {
+            let _ = RegDeleteTreeW(key, PCWSTR::null());
+            let _ = RegCloseKey(key);
+        }
+        let _ = windows::Win32::System::Registry::RegDeleteKeyExW(
+            root,
+            PCWSTR(path_w.as_ptr()),
+            KEY_WOW64_32KEY.0,
+            0,
+        );
+    }
+}
+
 pub fn unregister() -> Result<(), String> {
     let clsid = guid_string(&CLSID_TEXTSERVICE);
-    for (root, path) in [
+    let targets = [
         (HKEY_CLASSES_ROOT, format!(r"CLSID\{clsid}")),
         (HKEY_LOCAL_MACHINE, format!(r"{TIP_KEY}\{clsid}")),
         (HKEY_LOCAL_MACHINE, r"SOFTWARE\ArchType".to_string()),
-    ] {
-        let sub = crate::paths::wide(&path);
+    ];
+    for (root, path) in &targets {
+        let sub = crate::paths::wide(path);
         unsafe {
-            let _ = RegDeleteTreeW(root, PCWSTR(sub.as_ptr()));
+            let _ = RegDeleteTreeW(*root, PCWSTR(sub.as_ptr()));
         }
+        #[cfg(target_arch = "x86_64")]
+        delete_tree_wow64_32(*root, path);
     }
     // HKLM 的注册没了，当前用户列表里的条目也要一起撤掉，不然语言栏留个点不动的幽灵项。
     let _ = disable_profile();
@@ -244,25 +331,42 @@ fn check(err: WIN32_ERROR) -> Result<(), String> {
     }
 }
 
-fn set_sz(root: HKEY, path: &str, name: &str, value: &str) -> WIN32_ERROR {
+fn set_sz_with(
+    root: HKEY,
+    path: &str,
+    name: &str,
+    value: &str,
+    access: REG_SAM_FLAGS,
+) -> WIN32_ERROR {
     let data: Vec<u8> = value
         .encode_utf16()
         .chain(std::iter::once(0))
         .flat_map(|unit| unit.to_le_bytes())
         .collect();
-    set_value(root, path, name, REG_SZ, &data)
+    set_value_with(root, path, name, REG_SZ, &data, access)
 }
 
 fn set_dword(root: HKEY, path: &str, name: &str, value: u32) -> WIN32_ERROR {
-    set_value(root, path, name, REG_DWORD, &value.to_le_bytes())
+    set_dword_with(root, path, name, value, KEY_WRITE)
 }
 
-fn set_value(
+fn set_dword_with(
+    root: HKEY,
+    path: &str,
+    name: &str,
+    value: u32,
+    access: REG_SAM_FLAGS,
+) -> WIN32_ERROR {
+    set_value_with(root, path, name, REG_DWORD, &value.to_le_bytes(), access)
+}
+
+fn set_value_with(
     root: HKEY,
     path: &str,
     name: &str,
     kind: windows::Win32::System::Registry::REG_VALUE_TYPE,
     data: &[u8],
+    access: REG_SAM_FLAGS,
 ) -> WIN32_ERROR {
     let path_w = crate::paths::wide(path);
     let name_w = crate::paths::wide(name);
@@ -275,7 +379,7 @@ fn set_value(
             0,
             PCWSTR::null(),
             REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
+            access,
             None,
             &mut key,
             Some(&mut disposition),
@@ -306,7 +410,14 @@ fn delete_value(root: HKEY, path: &str, name: &str) -> WIN32_ERROR {
 
 fn dll_path() -> Result<String, String> {
     let module_path = unsafe {
-        let module = GetModuleHandleW(PCWSTR::null()).map_err(|err| err.to_string())?;
+        // 用 FROM_ADDRESS 取当前代码所在模块（DLL 被 regsvr32 加载时取到的是 DLL，不是 regsvr32.exe）
+        let mut module = HMODULE::default();
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            PCWSTR(dll_path as *const () as *const u16),
+            &mut module,
+        )
+        .map_err(|err| err.to_string())?;
         let mut buf = [0u16; 1024];
         let len = GetModuleFileNameW(module, &mut buf) as usize;
         if len == 0 || len >= buf.len() {
@@ -336,6 +447,21 @@ fn dll_path() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_guid_keys_have_single_braces() {
+        let clsid = guid_string(&CLSID_TEXTSERVICE);
+        let profile = guid_string(&GUID_PROFILE);
+        let cat = category_key(&format!(r"CLSID\{clsid}"), &GUID_TEXTSERVICE_CAT);
+        assert!(!cat.contains("{{"), "分类键不能出现双大括号：{cat}");
+        assert!(!cat.contains("}}"), "分类键不能出现双大括号：{cat}");
+        assert!(cat.ends_with(r"\Implemented Categories\{34745c63-b2f0-4784-8b67-5e12c8701a31}"));
+
+        let lp = language_profile_key(&format!(r"{TIP_KEY}\{clsid}"), 0x0804, &profile);
+        assert!(!lp.contains("{{"), "LanguageProfile 不能出现双大括号：{lp}");
+        assert!(!lp.contains("}}"), "LanguageProfile 不能出现双大括号：{lp}");
+        assert!(lp.ends_with(r"\LanguageProfile\0x00000804\{4a8b2c6d-1f3e-4a9b-8c7d-2e5f6a7b8c9d}"));
+    }
 
     #[test]
     fn value_name_matches_the_microsoft_format() {

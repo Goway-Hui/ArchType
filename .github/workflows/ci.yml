@@ -784,8 +784,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '注册失败' }
           reg query "$clsid\InprocServer32"
           if ($LASTEXITCODE -ne 0) { throw 'CLSID 没写进去' }
+          reg query "$clsid\Implemented Categories\{34745c63-b2f0-4784-8b67-5e12c8701a31}"
+          if ($LASTEXITCODE -ne 0) { throw 'Implemented Categories（TEXTSERVICE）缺失或大括号格式错误' }
+          reg query "$clsid\Implemented Categories\{13a016df-560b-46cd-947a-4c3af1e0e35d}"
+          if ($LASTEXITCODE -ne 0) { throw 'Implemented Categories（KEYBOARD）缺失或大括号格式错误' }
           reg query $tip
           if ($LASTEXITCODE -ne 0) { throw 'CTF TIP 没写进去' }
+          reg query "$tip\LanguageProfile\0x00000804\{4a8b2c6d-1f3e-4a9b-8c7d-2e5f6a7b8c9d}"
+          if ($LASTEXITCODE -ne 0) { throw 'LanguageProfile（0804）缺失或大括号格式错误' }
+          reg query "$tip\LanguageProfile\0x00000404\{4a8b2c6d-1f3e-4a9b-8c7d-2e5f6a7b8c9d}"
+          if ($LASTEXITCODE -ne 0) { throw 'LanguageProfile（0404 繁中）缺失' }
           & $exe --unregister
           if ($LASTEXITCODE -ne 0) { throw '卸载失败' }
           reg query $clsid *> $null
@@ -833,12 +841,12 @@ jobs:
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           $env:Path = "$env:USERPROFILE\.dotnet\tools;$env:Path"
-          $settings = Get-ChildItem -Path "settings-nsh/.nsh/out" -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notmatch 'nsh' } | Select-Object -First 1
-          if (-not $settings) { throw "nsh 没产出设置界面 exe（settings-nsh/.nsh/out）" }
+          $settingsDir = "settings-nsh/.nsh/out/ArchType 设置"
+          if (-not (Test-Path "$settingsDir/ArchType 设置.exe")) { throw "nsh 没产出设置主程序（$settingsDir）" }
+          if (-not (Test-Path "$settingsDir/nsh/bundle.nshc")) { throw "nsh 缺少运行字节码（$settingsDir/nsh/bundle.nshc）" }
           ./scripts/package-msi.ps1 -Version $version -DataDir "dist/data" `
             -X86Dir "win-rs/target/i686-pc-windows-msvc/release" `
-            -SettingsExe $settings.FullName -OutDir "dist/windows"
+            -SettingsDir $settingsDir -OutDir "dist/windows" -SkipBuild
 
       - name: 装一遍 MSI 再卸掉（runner 是管理员）
         shell: pwsh
@@ -858,23 +866,42 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList @("/i", "`"$($msi.FullName)`"", "/qn", "/norestart", "/l*v", "`"$log`"") -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "msiexec 安装失败：$($p.ExitCode)" }
           if ((Get-ProfileValue) -ne 1) { Get-Content $log -Tail 40; throw "安装后当前用户的输入法条目没写进去" }
-          foreach ($f in @("archtype_tsf.dll", "archtype.exe", "lexicon.tsv", "words.lm")) {
+          foreach ($f in @("archtype_tsf.dll", "archtype_tsf32.dll", "archtype.exe", "lexicon.tsv", "words.lm", "s2t.tsv", "wubi86.tsv", "nnlm.bin")) {
             if (-not (Test-Path "C:\Program Files\ArchType\$f")) { throw "$f 没装进去" }
           }
-          if (-not (Test-Path "C:\Program Files\ArchType\ArchType 设置.exe")) { throw "设置界面没装进去" }
+          $installedSettings = "C:\Program Files\ArchType\ArchType 设置.exe"
+          if (-not (Test-Path $installedSettings)) { throw "设置界面主程序没装进去" }
+          if ((Get-Item $installedSettings).Length -lt 20MB) { throw "设置主程序体积异常（疑似误打包 setup 安装器）：$((Get-Item $installedSettings).Length)" }
+          foreach ($f in @("nsh\app.json", "nsh\bundle.nshc")) {
+            if (-not (Test-Path "C:\Program Files\ArchType\$f")) { throw "设置界面运行文件缺失：$f" }
+          }
+          $shortcut = "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\ArchType 设置.lnk"
+          if (-not (Test-Path $shortcut)) { throw "开始菜单快捷方式没创建：$shortcut" }
           reg query "HKCR\CLSID\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\InprocServer32"
           if ($LASTEXITCODE -ne 0) { throw "COM 注册没写进去" }
-          reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}"
-          if ($LASTEXITCODE -ne 0) { throw "CTF TIP 没写进去" }
+          reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\LanguageProfile\0x00000804\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}"
+          if ($LASTEXITCODE -ne 0) { throw "CTF TIP 0804 Profile 没写进去" }
+          reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\LanguageProfile\0x00000404\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}"
+          if ($LASTEXITCODE -ne 0) { throw "CTF TIP 0404 繁中 Profile 没写进去" }
           $activeSetup = 'HKLM\SOFTWARE\Microsoft\Active Setup\Installed Components\ArchTypeInputMethod'
           reg query $activeSetup
           if ($LASTEXITCODE -ne 0) { throw "Active Setup 没写进去" }
-          $stub = (Get-ItemProperty -Path "Registry::$activeSetup").StubPath
-          if ($stub -notlike '*--enable-profile*') { throw "StubPath 不对：$stub" }
+          $asProps = Get-ItemProperty -Path "Registry::$activeSetup"
+          if ($asProps.StubPath -notlike '*--enable-profile*') { throw "StubPath 不对：$($asProps.StubPath)" }
+          if ($asProps.Version -notmatch '^\d+,\d+,\d+,\d+$') { throw "Active Setup Version 必须是逗号分隔四段整数：$($asProps.Version)" }
           reg query "HKCR\CLSID\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\InprocServer32" /reg:32
           if ($LASTEXITCODE -ne 0) { throw "32 位 COM 注册没写进去" }
-          # 命令行往返：删得掉、写得回（卸载前需要有条目，用来验证卸载会清掉它）
+          reg query "HKCR\CLSID\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\Implemented Categories\{34745C63-B2F0-4784-8B67-5E12C8701A31}" /reg:32
+          if ($LASTEXITCODE -ne 0) { throw "32 位 Implemented Categories 没写进去" }
+          reg query "HKLM\SOFTWARE\ArchType" /v InstallDir /reg:32
+          if ($LASTEXITCODE -ne 0) { throw "32 位 InstallDir 没写进去" }
+          # 不设 ARCHTYPE_RESOURCE_DIR 跑装好的 exe --selftest，验证注册表 InstallDir 端到端生效
           $exe = 'C:\Program Files\ArchType\archtype.exe'
+          $env:ARCHTYPE_DATA_DIR = Join-Path $env:RUNNER_TEMP 'archtype-msi-data'
+          Remove-Item Env:\ARCHTYPE_RESOURCE_DIR -ErrorAction SilentlyContinue
+          & $exe --selftest
+          if ($LASTEXITCODE -ne 0) { throw "安装后不设 ARCHTYPE_RESOURCE_DIR 的 --selftest 失败" }
+          # 命令行往返：删得掉、写得回（卸载前需要有条目，用来验证卸载会清掉它）
           & $exe --disable-profile
           if ($LASTEXITCODE -ne 0) { throw "--disable-profile 失败" }
           if ($null -ne (Get-ProfileValue)) { throw "--disable-profile 没删掉条目" }
@@ -884,6 +911,8 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList @("/x", "`"$($msi.FullName)`"", "/qn", "/norestart") -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec 卸载失败：$($p.ExitCode)" }
           if (Test-Path "C:\Program Files\ArchType\archtype_tsf.dll") { throw "卸载后 DLL 还在" }
+          if (Test-Path "C:\Program Files\ArchType\nsh\bundle.nshc") { throw "卸载后 nsh 资源还在" }
+          if (Test-Path $shortcut) { throw "卸载后开始菜单快捷方式还在" }
           if ($null -ne (Get-ProfileValue)) { throw "卸载后当前用户的输入法条目还在" }
           reg query $activeSetup *> $null
           if ($LASTEXITCODE -eq 0) { throw "卸载后 Active Setup 还在" }

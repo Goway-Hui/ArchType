@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use archtype_shell::engine::Layout;
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_SZ,
+    REG_VALUE_TYPE,
 };
 
 pub fn install_dir() -> PathBuf {
@@ -48,7 +49,7 @@ fn registry_install_dir() -> Option<PathBuf> {
             HKEY_LOCAL_MACHINE,
             windows::core::PCWSTR(sub.as_ptr()),
             0,
-            KEY_READ,
+            KEY_READ | KEY_WOW64_64KEY,
             &mut key,
         );
         if opened != ERROR_SUCCESS {
