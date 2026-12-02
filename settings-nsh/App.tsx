@@ -497,9 +497,18 @@ let voicePollStarted = false;
 function App() {
   // 窗口引用要在渲染时取:回调里再调 currentWindow() 会抛 "call it while rendering"。
   const win = currentWindow();
-  // macOS 外壳从菜单/语音提示打开设置时带 --page：general / words / voice
+  // 外壳或命令行（archtype-config --page <页>）打开设置时带 --page
   const startPage = (() => {
-    const names: Record<string, string> = { general: "常规", words: "自定义词", voice: "语音" };
+    const names: Record<string, string> = {
+      general: "常规",
+      input: "输入",
+      emoji: "表情",
+      voice: "语音",
+      translate: "翻译",
+      words: "自定义词",
+      stats: "统计",
+      update: "更新",
+    };
     const index = pages.indexOf(names[Config.initialPage()] ?? "");
     return index >= 0 ? index : 0;
   })();
@@ -1175,7 +1184,7 @@ function App() {
   };
 
   return (
-    <View style={{ flex: 1, flexDirection: "row", backgroundColor: ui().page }}>
+    <View style={{ flex: 1, width: "100%", height: "100%", flexDirection: "row", backgroundColor: ui().page }}>
       <View
         style={{
           width: 210,
