@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ArchType — 顺手、快速、本地优先的跨平台中文输入法</title>
+  <meta name="description" content="ArchType 是一款 Rust 驱动的跨平台中文输入法（Linux fcitx5 / macOS / Windows）：整句一次打完、半成品出词、按错键也能认、离线语音与多语互译，输入内容全留本机。">
+  <meta name="theme-color" content="#2F6FED">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ArchType — 顺手、快速、本地优先的跨平台中文输入法">
+  <meta property="og:description" content="在 Linux、macOS 与 Windows 上打字，像微信输入法一样顺手。Rust 核心毫秒级响应，支持整句神经网络重排、离线语音、13 语互译、全拼/双拼/五笔 86。">
+  <meta property="og:image" content="assets/images/candidates.png">
+  <link rel="icon" type="image/svg+xml" href="assets/archtype.svg">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('archtype-theme');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var theme = saved || (prefersDark ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <header class="site-header" id="top">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="ArchType 首页">
+        <img src="assets/archtype.svg" alt="ArchType 图标" width="32" height="32">
+        <span class="brand-name">ArchType</span>
+      </a>
+
+      <nav class="main-nav" aria-label="主导航">
+        <a href="#features">核心特性</a>
+        <a href="#showcase">真实截图</a>
+        <a href="#install">下载安装</a>
+        <a href="#shortcuts">常用按键</a>
+        <a href="#architecture">架构与隐私</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换深色/浅色模式" title="切换深色/浅色模式">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+        </button>
+        <a class="btn btn-ghost btn-sm hide-mobile" href="https://t.me/+Kxk-4VkXIS9lODM1" target="_blank" rel="noopener noreferrer">Telegram 群</a>
+        <a class="btn btn-primary btn-sm" href="https://github.com/Goway-Hui/ArchType" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.16-.02-2.1-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.04 11.04 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <button class="icon-btn mobile-menu-btn" id="mobile-menu-toggle" type="button" aria-label="打开菜单" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-nav" id="mobile-nav" hidden>
+      <a href="#features">核心特性</a>
+      <a href="#showcase">真实截图</a>
+      <a href="#install">下载安装</a>
+      <a href="#shortcuts">常用按键</a>
+      <a href="#architecture">架构与隐私</a>
+      <a href="https://t.me/+Kxk-4VkXIS9lODM1" target="_blank" rel="noopener noreferrer">加入 Telegram 交流群</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <a class="release-pill" id="release-pill" href="https://github.com/Goway-Hui/ArchType/releases/latest" target="_blank" rel="noopener noreferrer">
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span id="release-version-badge">最新版本 v0.9.5</span>
+            <span class="pill-sep">·</span>
+            <span>查看更新日志 →</span>
+          </a>
+
+          <h1 class="hero-title">
+            在 Linux 与 macOS 上打字，<br>
+            <span class="gradient-text">像微信输入法一样顺手</span>
+          </h1>
+
+          <p class="hero-subtitle">
+            ArchType 是一款 Rust 驱动的原生中文输入法。长句一次打完、打一半就有词、按错键也能认出来，内置离线语音与 13 语互译，输入内容全留本机。
+          </p>
+
+          <div class="hero-cta">
+            <a class="btn btn-primary btn-lg" href="#install" id="hero-install-btn">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span id="hero-install-label">立即安装 ArchType</span>
+            </a>
+            <a class="btn btn-secondary btn-lg" href="https://github.com/Goway-Hui/ArchType/releases/latest" target="_blank" rel="noopener noreferrer">
+              前往 Releases 下载
+            </a>
+          </div>
+
+          <div class="platform-badges" aria-label="支持平台">
+            <span class="platform-chip">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+              Linux (fcitx5)
+            </span>
+            <span class="platform-chip">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20.94c1.5 0 2.75 1.06 4 1.06 3 0 6-8 6-12.22A4.91 4.91 0 0 0 17 5c-2.22 0-3.2 1.44-5 1.44S9.22 5 7 5a4.91 4.91 0 0 0-5 4.78C2 14 5 22 8 22c1.25 0 2.5-1.06 4-1.06Z"/><path d="M10 2c1 .5 2 2 2 5"/></svg>
+              macOS 12+ 通用版
+            </span>
+            <span class="platform-chip">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>
+              Windows TSF (预览)
+            </span>
+            <span class="platform-chip">MIT / Apache-2.0</span>
+          </div>
+        </div>
+
+        <!-- Interactive IME Candidate Demo -->
+        <div class="hero-demo">
+          <div class="demo-window" aria-label="ArchType 输入体验交互演示">
+            <div class="demo-titlebar">
+              <div class="demo-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <span class="demo-window-title">交互体验 · 模拟 ArchType 候选条</span>
+              <span class="demo-mode-pill" id="demo-mode-pill">中</span>
+            </div>
+
+            <div class="demo-editor">
+              <div class="demo-committed-line">
+                <span id="demo-committed" class="demo-committed-text">欢迎体验 ArchType：</span><span id="demo-preedit-inline" class="demo-preedit-inline">xiang'qu'zi'jie'shang'ban</span><span class="demo-caret" aria-hidden="true"></span>
+              </div>
+              <p class="demo-hint-text" id="demo-caption">整句一次打完，后面紧跟句首分段，点选候选词即可模拟上屏</p>
+            </div>
+
+            <!-- Authentic ArchType Candidate Bar -->
+            <div class="ime-panel" id="ime-panel">
+              <div class="ime-preedit-row">
+                <span class="ime-preedit" id="ime-preedit">xiang'qu'zi'jie'shang'ban</span>
+                <span class="ime-tag" id="ime-tag">整句 + NNLM 重排</span>
+              </div>
+              <div class="ime-candidates" id="ime-candidates" role="listbox" aria-label="候选词列表">
+                <!-- Populated by app.js -->
+              </div>
+              <div class="ime-footer">
+                <span><code>空格</code> / <code>1-5</code> 上屏</span>
+                <span><code>↓</code> 展开 6 列面板</span>
+              </div>
+            </div>
+
+            <div class="demo-scenarios" role="tablist" aria-label="切换演示场景">
+              <button class="scenario-chip is-active" type="button" data-scenario="sentence">整句分段</button>
+              <button class="scenario-chip" type="button" data-scenario="typo">按错键纠错</button>
+              <button class="scenario-chip" type="button" data-scenario="mixed">全简拼混打</button>
+              <button class="scenario-chip" type="button" data-scenario="english">中英混打</button>
+              <button class="scenario-chip" type="button" data-scenario="emoji">表情推荐</button>
+              <button class="scenario-chip" type="button" data-scenario="calc">v 计算器</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Trust Metrics Strip -->
+      <div class="container">
+        <div class="metrics-strip">
+          <div class="metric-item">
+            <div class="metric-value">毫秒级</div>
+            <div class="metric-label">Rust 引擎 + 完整雾凇词库，单键即出候选</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-value">100% 本地</div>
+            <div class="metric-label">输入不上传云端，密码框自动拦截学习与翻译</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-value">2.5–8×</div>
+            <div class="metric-label">原生 NSH 设置界面较 Python 版启动提速</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-value">全/双/五笔</div>
+            <div class="metric-label">全拼、7 种双拼、16 组模糊音、五笔 86 一站支持</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Features -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">核心特性</span>
+          <h2>专注每一个敲击瞬间的顺手体验</h2>
+          <p>参考微信输入法的高效交互习惯，以开源 Rust 核心重写，不弹广告、不传隐私、开箱即用。</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="feature-card feature-card-wide">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            </div>
+            <h3>整句输入 &amp; 字级神经语言模型</h3>
+            <p>打 <code>xiangquzijieshangban</code> 直接出「想去字节上班」，后面紧跟前半截句首词便于分段上屏；自带 ArchType 训练的字级神经语言模型 <code>nnlm.bin</code>，长句首选更准，也支持导入微信输入法模型。</p>
+            <div class="feature-examples">
+              <span><code>zhongg</code> → 中国（半成品即出词）</span>
+              <span><code>xiangquzijie...</code> → 整句 + 句首分段</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            </div>
+            <h3>按错键也能认出来</h3>
+            <p>相邻键按偏、两键顺序按反、多按或漏按一格（<code>zhognguo</code> → 中国、<code>weixni</code> → 微信）都能自动纠正，且不干扰本来打对的读音。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></svg>
+            </div>
+            <h3>简拼混打 &amp; 中英免切换</h3>
+            <p>纯简拼 <code>bjdx</code> → 北京大学，全简拼混打 <code>wanqky</code> → 完全可以，打 <code>github</code> / <code>wechat</code> 自动按词表大小写输出 <strong>GitHub</strong> / <strong>WeChat</strong>。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+            </div>
+            <h3>离线语音输入</h3>
+            <p>按住右 <code>Alt</code>（macOS 右 <code>Option</code>）说话、松开上屏，或点按说话静默自动结束。纯 Rust 本机离线推理，录音永不上传，支持实时声波浮条。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+            </div>
+            <h3>13 语实时互译</h3>
+            <p>单按 <code>Shift</code> 切到「译」，停顿即边译边写进输入框。支持本地离线 HY-MT 模型、免费免 Key 的 B 站 Index-Translate，或任意 OpenAI 兼容接口（DeepSeek / Qwen / Ollama）。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+            </div>
+            <h3>越用越懂你</h3>
+            <p>自动记住常用词与词搭配，30 天不用自然淡化；选错词按 <code>Ctrl+Delete</code> 立刻忘掉。支持多行自定义短语、自动查拼音与导入导出。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
+            </div>
+            <h3>双拼 · 五笔 86 · 模糊音</h3>
+            <p>支持自然码、小鹤、微软、搜狗等 7 种双拼方案、16 组精细模糊音与繁体输出；内置五笔 86（四码唯一自动上屏、<code>z</code> 键临时拼音学码），并可一键切换雾凇 / 万象词库。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+            </div>
+            <h3>顺手的效率工具箱与原生统计</h3>
+            <p>打「开心」推荐 😊，<code>Super+.</code> 搜 Emoji 和符号；<code>v</code> + 空格呼出剪贴板历史、常用语工具栏；<code>rq</code>/<code>sj</code> 插日期时间，<code>v1+2*3</code> 算式与大写金额，支持中英文自动空格与本地按键热力图。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Real Screenshots Showcase -->
+    <section class="section section-alt" id="showcase">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">真实截图</span>
+          <h2>眼见为实，简洁清爽的桌面体验</h2>
+          <p>所有截图均来自真实桌面环境，点击任意图片可放大查看细节。</p>
+        </div>
+
+        <div class="tab-bar" role="tablist" aria-label="截图分类">
+          <button class="tab-btn is-active" type="button" role="tab" aria-selected="true" data-gallery-tab="typing">输入与候选</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-gallery-tab="themes">语音与深浅主题</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-gallery-tab="settings">原生设置界面</button>
+        </div>
+
+        <!-- Tab 1: Typing -->
+        <div class="gallery-panel is-active" data-gallery-panel="typing">
+          <figure class="shot-card shot-card-hero">
+            <img src="assets/images/candidates.png" alt="在文本编辑器里打 hengxianghouxuanci 的横排候选条" loading="lazy">
+            <figcaption>
+              <strong>横排候选条</strong>
+              <span>整句只留几个，后面紧跟词与单字，层次分明</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/sentence-head.png" alt="打 xiangquzijieshangban 时的整句与句首候选" loading="lazy">
+            <figcaption>
+              <strong>长句分段上屏</strong>
+              <span>先选前半截「想去字节」，剩余拼音继续选</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/typo.png" alt="打 weixni 纠错出微信" loading="lazy">
+            <figcaption>
+              <strong>按错顺序也能认</strong>
+              <span><code>weixni</code> 照样给出首选「微信」</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/mixed-jianpin.png" alt="打 wanqky 全简拼混打出完全可以" loading="lazy">
+            <figcaption>
+              <strong>全简拼混打</strong>
+              <span><code>wanqky</code> → 完全可以，少打一半按键</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/english.png" alt="打 wechat 出 WeChat" loading="lazy">
+            <figcaption>
+              <strong>中英混打免切换</strong>
+              <span><code>wechat</code> → WeChat，自动规范大小写</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/emoji.png" alt="打 jintianhaokaixin 推荐开心😊" loading="lazy">
+            <figcaption>
+              <strong>顺手推荐 Emoji</strong>
+              <span>第三个候选即「开心😊」，选了整句带表情上屏</span>
+            </figcaption>
+          </figure>
+        </div>
+
+        <!-- Tab 2: Voice & Themes -->
+        <div class="gallery-panel" data-gallery-panel="themes">
+          <figure class="shot-card shot-card-hero">
+            <img src="assets/images/voice.png" alt="按住右 Alt 说话的离线语音浮条与实时波形" loading="lazy">
+            <figcaption>
+              <strong>离线语音声波浮条</strong>
+              <span>按住右 Alt 说话，实时音量波形响应，本机离线识别不上传</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/theme-light.png" alt="ArchType 浅色蓝色主题候选框" loading="lazy">
+            <figcaption>
+              <strong>浅色主题</strong>
+              <span>白底细边框配 ArchType 蓝选中块，X11 / Wayland 均清晰锐利</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/theme-dark.png" alt="ArchType 深色主题与下键展开候选面板" loading="lazy">
+            <figcaption>
+              <strong>深色主题 &amp; 6 列展开面板</strong>
+              <span>跟随系统深色模式自动切换，按 <code>↓</code> 展开多列高效选词</span>
+            </figcaption>
+          </figure>
+        </div>
+
+        <!-- Tab 3: Settings -->
+        <div class="gallery-panel" data-gallery-panel="settings">
+          <figure class="shot-card">
+            <img src="assets/images/settings-general.png" alt="ArchType 设置常规页" loading="lazy">
+            <figcaption>
+              <strong>常规设置</strong>
+              <span>fcitx5 状态、候选排布/方向键/翻页键、ArchType 蓝色主题与字号</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/settings-input.png" alt="ArchType 设置输入页" loading="lazy">
+            <figcaption>
+              <strong>输入设置</strong>
+              <span>雾凇 / 万象词库、全拼/双拼/五笔 86、Shift 切换与纠错</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/settings-emoji.png" alt="ArchType 设置表情页" loading="lazy">
+            <figcaption>
+              <strong>表情设置</strong>
+              <span>打字时自动推荐 Emoji，自定义表情与符号面板快捷键</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/settings-voice.png" alt="ArchType 设置语音页" loading="lazy">
+            <figcaption>
+              <strong>语音设置</strong>
+              <span>一键下载 / 管理离线语音模型，自定义语音热键与麦克风设备</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/settings-translate.png" alt="ArchType 设置翻译页" loading="lazy">
+            <figcaption>
+              <strong>翻译设置</strong>
+              <span>13 语实时互译，支持本地离线 HY-MT、免费 B 站接口与自定义服务</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/settings-words.png" alt="ArchType 设置自定义词页" loading="lazy">
+            <figcaption>
+              <strong>自定义词库</strong>
+              <span>填词自动查拼音，支持自定义编码、搜索过滤、多行短语与导入导出</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/settings-stats.png" alt="ArchType 设置统计页" loading="lazy">
+            <figcaption>
+              <strong>本地打字统计</strong>
+              <span>按天记录字数、活跃时长、打字速度、按键热力图与候选命中分布</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/images/settings-update.png" alt="ArchType 设置更新页" loading="lazy">
+            <figcaption>
+              <strong>检查与更新</strong>
+              <span>查看当前版本、SHA256SUMS 校验一键升级与 Beta 计划开关</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Install & Download -->
+    <section class="section" id="install">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">下载与安装</span>
+          <h2>一分钟装好，立刻开打</h2>
+          <p>已根据你的系统自动定位安装方式，安装包内置完整雾凇词库与语言模型，装完即用。</p>
+        </div>
+
+        <div class="install-box">
+          <div class="os-tabs" role="tablist" aria-label="选择操作系统">
+            <button class="os-tab is-active" type="button" role="tab" aria-selected="true" data-os-tab="linux">Linux (一键安装)</button>
+            <button class="os-tab" type="button" role="tab" aria-selected="false" data-os-tab="macos">macOS</button>
+            <button class="os-tab" type="button" role="tab" aria-selected="false" data-os-tab="windows">Windows</button>
+            <button class="os-tab" type="button" role="tab" aria-selected="false" data-os-tab="nixos">NixOS / Nix</button>
+          </div>
+
+          <!-- Linux Panel -->
+          <div class="os-panel is-active" data-os-panel="linux">
+            <div class="os-panel-head">
+              <div>
+                <h3>Linux 一行命令安装（推荐）</h3>
+                <p>支持 Ubuntu 24.04 / 26.04、Debian 13、deepin 25、Arch Linux（及衍生版）、Fedora 43–45，自动下载对应安装包并按 <code>SHA256SUMS</code> 校验。</p>
+              </div>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/Goway-Hui/ArchType/blob/main/install.sh" target="_blank" rel="noopener noreferrer">查看脚本源码</a>
+            </div>
+
+            <div class="code-block">
+              <pre><code id="cmd-linux">curl -fsSL https://raw.githubusercontent.com/Goway-Hui/ArchType/main/install.sh | bash</code></pre>
+              <button class="copy-btn" type="button" data-copy-target="cmd-linux">复制</button>
+            </div>
+
+            <div class="install-notes-grid">
+              <div class="note-card">
+                <h4>自动完成 4 件事</h4>
+                <ul>
+                  <li>自动匹配系统发行版与架构（x86_64 / arm64），内置词库约 29 MB</li>
+                  <li>通过系统包管理器（<code>apt</code> / <code>pacman</code> / <code>dnf</code>）安装及补齐 fcitx5 依赖</li>
+                  <li>将 ArchType 加入 fcitx5 输入法列表并按需提示切换框架</li>
+                  <li>之后再次运行同一命令即可完成平滑升级</li>
+                </ul>
+              </div>
+              <div class="note-card">
+                <h4>手动安装包与源码构建</h4>
+                <ul>
+                  <li>Debian / Ubuntu / deepin：下载 <code>.deb</code> 后 <code>sudo apt install ./archtype_*.deb</code></li>
+                  <li>Fedora：下载 <code>.rpm</code> 后 <code>sudo dnf install ./archtype-*.rpm</code></li>
+                  <li>GNOME Wayland 建议启用 <strong>Input Method Panel</strong> 扩展</li>
+                  <li>其他发行版请参考 <a href="https://github.com/Goway-Hui/ArchType/blob/main/docs/INSTALL.md" target="_blank" rel="noopener noreferrer">docs/INSTALL.md</a></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- macOS Panel -->
+          <div class="os-panel" data-os-panel="macos">
+            <div class="os-panel-head">
+              <div>
+                <h3>macOS 12+ 通用安装包（Apple Silicon &amp; Intel）</h3>
+                <p>纯 Rust 原生 InputMethodKit 外壳，双击 <code>.pkg</code> 安装到 <code>~/Library/Input Methods</code>，无需管理员密码，装完自动登记并自带「ArchType 设置」。</p>
+              </div>
+              <a class="btn btn-primary" id="dl-macos-pkg" href="https://github.com/Goway-Hui/ArchType/releases/latest" target="_blank" rel="noopener noreferrer">
+                下载 macOS .pkg (<span class="js-ver">v0.9.5</span>)
+              </a>
+            </div>
+
+            <div class="install-notes-grid">
+              <div class="note-card">
+                <h4>安装步骤</h4>
+                <ul>
+                  <li>下载并双击 <code>ArchType-&lt;版本&gt;-macos.pkg</code> 安装</li>
+                  <li>因无 Apple 开发者付费签名，首次打开需在「系统设置 → 隐私与安全性」点击「仍要打开」</li>
+                  <li>在顶部菜单栏输入法菜单选择「ArchType 拼音」即可开始打字</li>
+                </ul>
+              </div>
+              <div class="note-card">
+                <h4>或者使用 .zip 脚本安装</h4>
+                <p>不想用 <code>.pkg</code> 时，可下载同名 <code>.zip</code> 解压后运行随附的 <code>install.sh</code>，自动移除隔离标记并完成登记。</p>
+                <a class="text-link" href="https://github.com/Goway-Hui/ArchType/releases/latest" target="_blank" rel="noopener noreferrer">前往 Release 页面查看全部 macOS 资产 →</a>
+              </div>
+            </div>
+          </div>
+
+          <!-- Windows Panel -->
+          <div class="os-panel" data-os-panel="windows">
+            <div class="os-panel-head">
+              <div>
+                <h3>Windows 10 1809+ / 11 一体化 MSI 安装包</h3>
+                <p>单个 MSI 同时内置 x64 与 32 位兼容支持、原生「ArchType 设置」主程序与完整词库；多进程通过 Win32 只读内存映射共享词库物理内存页，安装即自动启用「ArchType 拼音」。</p>
+              </div>
+              <a class="btn btn-primary" id="dl-win-msi" href="https://github.com/Goway-Hui/ArchType/releases/latest" target="_blank" rel="noopener noreferrer">
+                下载 Windows .msi (<span class="js-ver">v0.9.5</span>)
+              </a>
+            </div>
+
+            <div class="callout-info">
+              <strong>提示：</strong>Windows TSF 外壳与 MSI 打包、注册/卸载及自检已在 CI 自动化覆盖，仍在持续真机打磨中。欢迎试用并在 <a href="https://github.com/Goway-Hui/ArchType/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a> 反馈体验。
+            </div>
+
+            <div class="install-notes-grid">
+              <div class="note-card">
+                <h4>安装与更新特性</h4>
+                <ul>
+                  <li>支持简体中文与繁体中文（zh-TW / zh-HK / zh-MO / zh-SG）语言配置</li>
+                  <li>自动创建开始菜单「ArchType 设置」快捷方式，支持应用内 UAC 提权升级</li>
+                  <li>卸载时完整清理注册表与输入法条目，不留残留</li>
+                </ul>
+              </div>
+              <div class="note-card">
+                <h4>常用命令行工具</h4>
+                <div class="code-block code-block-compact">
+                  <pre><code id="cmd-win">archtype --settings   # 打开图形设置
+archtype --check      # 检查词库与注册状态</code></pre>
+                  <button class="copy-btn" type="button" data-copy-target="cmd-win">复制</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- NixOS Panel -->
+          <div class="os-panel" data-os-panel="nixos">
+            <div class="os-panel-head">
+              <div>
+                <h3>NixOS / Nix Flake（x86_64 &amp; aarch64）</h3>
+                <p>跟踪 <code>release</code> 分支自动紧跟正式版，或锁定具体版本标签（如 <code>v0.9.5</code>）；支持 overlay 与 Home Manager。</p>
+              </div>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/Goway-Hui/ArchType/blob/main/docs/INSTALL.md#nixos--nix" target="_blank" rel="noopener noreferrer">完整 Nix 文档</a>
+            </div>
+
+            <div class="code-block">
+              <pre><code id="cmd-nix"># flake.nix
+inputs.archtype = {
+  url = "github:Goway-Hui/ArchType/release";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+
+# configuration.nix
+i18n.inputMethod = {
+  enable = true;
+  type = "fcitx5";
+  fcitx5.addons = [
+    inputs.archtype.packages.${pkgs.stdenv.hostPlatform.system}.default
+  ];
+};</code></pre>
+              <button class="copy-btn" type="button" data-copy-target="cmd-nix">复制</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Shortcuts Cheat Sheet -->
+    <section class="section section-alt" id="shortcuts">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">顺手按键</span>
+          <h2>直觉化的按键设计，上手零成本</h2>
+          <p>兼顾微信输入法直觉与进阶键盘流习惯，多数快捷键均可在设置里自定义。</p>
+        </div>
+
+        <div class="shortcuts-grid">
+          <div class="shortcut-row"><div class="keys"><kbd>Space</kbd> / <kbd>1</kbd>–<kbd>9</kbd></div><div class="shortcut-desc">上屏首选或对应序号候选词</div></div>
+          <div class="shortcut-row"><div class="keys"><kbd>↓</kbd></div><div class="shortcut-desc">展开 6 列候选面板，高效翻找同音字词</div></div>
+          <div class="shortcut-row"><div class="keys"><kbd>Shift</kbd></div><div class="shortcut-desc">单按切换 中 → 英 → 译（可单独设定互译快捷键）</div></div>
+          <div class="shortcut-row"><div class="keys"><kbd>右 Alt</kbd> / <kbd>右 Option</kbd></div><div class="shortcut-desc">按住说话离线语音输入，或点按说话静默结束</div></div>
+          <div class="shortcut-row"><div class="keys"><kbd>Super</kbd> + <kbd>.</kbd></div><div class="shortcut-desc">打开表情面板，拼音或英文实时搜索 Emoji 与符号</div></div>
+          <div class="shortcut-row"><div class="keys"><kbd>v</kbd> + <kbd>Space</kbd></div><div class="shortcut-desc">呼出工具栏：剪贴板历史、常用语、符号、表情</div></div>
+          <div class="shortcut-row"><div class="keys"><kbd>[</kbd> / <kbd>]</kbd></div><div class="shortcut-desc">以词定字：只上屏候选词的第一个字或最后一个字</div></div>
+          <div class="shortcut-row"><div class="keys"><kbd>Ctrl</kbd> + <kbd>Delete</kbd></div><div class="shortcut-desc">立即忘掉光标处的误学词与选词记录</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture & Privacy -->
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">架构与隐私</span>
+          <h2>一套 Rust 核心，三端原生体验，隐私完全透明</h2>
+          <p>拼音/五笔引擎、会话状态机、离线语音、互译与统计共用一套 Rust 核心代码，各平台外壳轻量原生。</p>
+        </div>
+
+        <div class="arch-layout">
+          <div class="arch-diagram" aria-label="ArchType 架构示意图">
+            <div class="arch-layer">
+              <div class="arch-layer-label">原生平台外壳</div>
+              <div class="arch-boxes arch-boxes-3">
+                <div class="arch-box">
+                  <strong>Linux fcitx5</strong>
+                  <span>C++ 插件 · C ABI · GTK 4 设置</span>
+                </div>
+                <div class="arch-box">
+                  <strong>macOS IMK</strong>
+                  <span>Rust (objc2) · 通用二进制 .app</span>
+                </div>
+                <div class="arch-box">
+                  <strong>Windows TSF</strong>
+                  <span>Rust COM · x64 &amp; x86 共享内存映射</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="arch-arrow" aria-hidden="true">↓ 统一会话状态机 &amp; 配置契约 ↓</div>
+
+            <div class="arch-layer arch-layer-core">
+              <div class="arch-layer-label">archtype-core · 纯 Rust 引擎</div>
+              <div class="arch-boxes arch-boxes-4">
+                <div class="arch-box"><strong>音节图</strong><span>全拼 / 双拼 / 简拼 / 纠错</span></div>
+                <div class="arch-box"><strong>束搜索与重排</strong><span>词频 + Bigram + NNLM</span></div>
+                <div class="arch-box"><strong>离线语音</strong><span>纯 Rust 本地推理</span></div>
+                <div class="arch-box"><strong>互译与工具</strong><span>本地 HY-MT / 统计 / 剪贴板</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="privacy-card">
+            <h3>我们对隐私的承诺</h3>
+            <ul class="privacy-list">
+              <li>
+                <span class="check-icon" aria-hidden="true">✓</span>
+                <div><strong>默认零联网</strong>：打字、词库查询、自动学习、打字统计与离线语音全部在本地运行，输入内容不会离开你的电脑。</div>
+              </li>
+              <li>
+                <span class="check-icon" aria-hidden="true">✓</span>
+                <div><strong>密码框自动避让</strong>：系统标记为安全输入/密码框时，自动禁用词库学习、联想、翻译与统计计数。</div>
+              </li>
+              <li>
+                <span class="check-icon" aria-hidden="true">✓</span>
+                <div><strong>脱敏日志导出</strong>：导出排障日志不含你打过的任何字词与输入内容，家目录自动折叠为 <code>~</code>，发出前可先检查。</div>
+              </li>
+              <li>
+                <span class="check-icon" aria-hidden="true">✓</span>
+                <div><strong>完全开源可审计</strong>：代码以 MIT / Apache-2.0 双许可开源，CI 全流程透明构建并附 <code>SHA256SUMS</code> 校验。</div>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Community CTA -->
+    <section class="section cta-section">
+      <div class="container">
+        <div class="cta-banner">
+          <div class="cta-banner-copy">
+            <h2>准备好让打字更顺手了吗？</h2>
+            <p>免费开源、持续迭代。欢迎试用、反馈建议、贡献代码或加入 Telegram 交流群一起讨论。</p>
+          </div>
+          <div class="cta-banner-actions">
+            <a class="btn btn-white btn-lg" href="#install">立即安装</a>
+            <a class="btn btn-outline-white btn-lg" href="https://t.me/+Kxk-4VkXIS9lODM1" target="_blank" rel="noopener noreferrer">加入 Telegram 群</a>
+            <a class="btn btn-outline-white btn-lg" href="https://github.com/Goway-Hui/ArchType" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <div class="brand">
+          <img src="assets/archtype.svg" alt="ArchType 图标" width="28" height="28">
+          <span class="brand-name">ArchType</span>
+        </div>
+        <p>Rust 驱动的跨平台中文输入法。代码遵循 MIT / Apache-2.0 双许可，词库源自雾凇拼音 rime-ice（GPL-3.0）与 rime-wubi（LGPL-3.0）。</p>
+      </div>
+
+      <div class="footer-col">
+        <h4>文档</h4>
+        <ul>
+          <li><a href="https://github.com/Goway-Hui/ArchType/blob/main/docs/USAGE.md" target="_blank" rel="noopener noreferrer">输入示例</a></li>
+          <li><a href="https://github.com/Goway-Hui/ArchType/blob/main/docs/CONFIG.md" target="_blank" rel="noopener noreferrer">配置与环境变量</a></li>
+          <li><a href="https://github.com/Goway-Hui/ArchType/blob/main/docs/INSTALL.md" target="_blank" rel="noopener noreferrer">源码构建与排障</a></li>
+          <li><a href="https://github.com/Goway-Hui/ArchType/blob/main/docs/ENGINE.md" target="_blank" rel="noopener noreferrer">引擎实现原理</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h4>项目与社区</h4>
+        <ul>
+          <li><a href="https://github.com/Goway-Hui/ArchType" target="_blank" rel="noopener noreferrer">GitHub 仓库</a></li>
+          <li><a href="https://github.com/Goway-Hui/ArchType/releases" target="_blank" rel="noopener noreferrer">全部版本下载</a></li>
+          <li><a href="https://github.com/Goway-Hui/ArchType/issues" target="_blank" rel="noopener noreferrer">问题反馈 (Issues)</a></li>
+          <li><a href="https://t.me/+Kxk-4VkXIS9lODM1" target="_blank" rel="noopener noreferrer">Telegram 交流群</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h4>开源致谢</h4>
+        <ul>
+          <li><a href="https://github.com/Gloridust/WowType" target="_blank" rel="noopener noreferrer">WowType（上游项目）</a></li>
+          <li><a href="https://github.com/iDvel/rime-ice" target="_blank" rel="noopener noreferrer">雾凇拼音 rime-ice</a></li>
+          <li><a href="https://github.com/amzxyz/rime_wanxiang" target="_blank" rel="noopener noreferrer">万象拼音 rime_wanxiang</a></li>
+          <li><a href="https://github.com/fcitx/fcitx5" target="_blank" rel="noopener noreferrer">fcitx5 输入法框架</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="container footer-bottom">
+      <span>ArchType · 开源跨平台中文输入法</span>
+      <span>MIT / Apache-2.0</span>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="图片预览">
+    <button class="lightbox-close" id="lightbox-close" type="button" aria-label="关闭预览">×</button>
+    <figure class="lightbox-figure">
+      <img id="lightbox-img" src="" alt="">
+      <figcaption id="lightbox-caption"></figcaption>
+    </figure>
+  </div>
+
+  <!-- Copy Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden>已复制到剪贴板</div>
+
+  <script src="app.js"></script>
+</body>
+</html>

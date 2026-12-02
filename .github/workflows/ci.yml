@@ -13,12 +13,16 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "site/**"
+      - ".github/workflows/pages.yml"
       - ".gitignore"
       - "LICENSE*"
   pull_request:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "site/**"
+      - ".github/workflows/pages.yml"
       - ".gitignore"
       - "LICENSE*"
   workflow_dispatch:
