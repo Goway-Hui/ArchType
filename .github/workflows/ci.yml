@@ -995,11 +995,12 @@ jobs:
           cat > notes.md <<EOF
           ## 这一版要注意
 
-          - **Windows 安装即用**：MSI 装好就把「ArchType 拼音」加进当前用户的中文输入法列表，不用再去语言设置里手动添加；其他账户下次登录时由 Active Setup 自动补上。
-          - **卸载会清干净**：卸载（或 \`archtype --unregister\`）删掉当前用户的输入法条目；新增 \`archtype --enable-profile\` / \`--disable-profile\` 单独开关，\`--register\` 也会顺带启用。
-          - **繁体中文用自己的 LCID**：\`zh-Hant-TW\` / \`zh-HK\` / \`zh-MO\` 分别写 0404 / 0C04 / 1404，不再一律按简体的 0804。
-          - **设置界面修复**：nsh 只扫描一个 \`#[module]\` impl，之前拆分后导出丢失、设置界面的类型检查全部失败；现在合并回一个模块，全部导出恢复。
-          - 工程：Windows CI 增加输入法列表的安装/卸载/命令行往返断言与单元测试；Windows 相关文件恢复 LF 行尾。
+          - **Windows 安装与升级修复**：MSI 改为打包完整的「ArchType 设置」主程序与 \`nsh/\` 运行目录并创建开始菜单快捷方式；修复 32 位应用找不到词库、64/32 位 \`Implemented Categories\` 未创建、繁中/新加坡 \`LanguageProfile\` 缺失、Active Setup 升级不重跑与覆盖升级误删条目；应用内更新改为 UAC 提权安装并识别 \`3010\` 需重启生效状态；新增 \`archtype --settings\`。
+          - **Windows 运行与设置完善**：TSF 改为 Win32 \`SetTimer\` 消除忙等循环并恢复 \`wake_after_ms\`（双击 Shift 防误触、互译防抖）；补齐 Windows 打字统计键码映射及设置界面 Windows 平台支持（字号、设备检测等）。
+          - **macOS 完善**：密码框拦截学习与翻译、补齐 \`wake_after_ms\` 定时器与 Shift 修饰键帧处理、支持自动配对移光标与删右标点（含辅助功能权限检测）；发布 \`SHA256SUMS\` 补齐 macOS \`.pkg\` / \`.zip\` 校验和。
+          - **设置界面与离线翻译**：按操作系统和 CPU 架构自动匹配官方 \`llama-server\` 压缩包；补齐双拼简拼开关并修复候选排布默认值与 INI 分组/转义读写；\`settings-nsh\` / \`cli\` / \`shell\` 统一复用共享 \`archtype-net\` 与 \`archtype-lexicon\`。
+          - **核心引擎与稳定性**：修复 C ABI 翻译后端内存别名问题并为全部 C ABI 入口加入 panic 防护；消除单键重复建图并显式化候选分层，用户词库查词改为 O(1)，离线语音改用常驻线程池。
+          - 工程：配置契约测试完整覆盖 \`settings-nsh\` 与 Windows（702 项）；4 个 workspace 统一接入 \`rustfmt\` 与 \`clippy -D warnings\`；Windows CI 补齐安装、卸载、注册表与自检端到端断言。
 
           ## 安装（Windows、Ubuntu / Debian、deepin、Arch Linux、Fedora、NixOS）
 
