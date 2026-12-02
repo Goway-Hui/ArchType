@@ -426,26 +426,50 @@ vim.api.nvim_create_autocmd("InsertEnter", { callback = function() vim.fn.system
 <table>
 <tr>
 <td align="center" width="50%">
-<img src="docs/images/settings-input.png" alt="ArchType 设置的输入页：拼音输入或双拼输入、双拼方案、单按 Shift 切换中英文、模糊音、按错键纠正、繁体字"><br>
-<b>输入</b><br>
-<sub>全拼还是双拼（7 种方案）、Shift 切英文、模糊音、纠错、繁体</sub>
+<img src="docs/images/settings-general.png" alt="ArchType 设置的常规页：fcitx5 状态、候选词排列方向与个数、外观主题与字号、帮助"><br>
+<b>常规</b><br>
+<sub>输入法状态、候选排布/方向键/翻页键、主题与字号</sub>
 </td>
 <td align="center" width="50%">
-<img src="docs/images/settings-words.png" alt="ArchType 设置的自定义词页：输入词后拼音自动填好，下面是已经加过的词，右上角能导入导出"><br>
-<b>自定义词</b><br>
-<sub>填上词，拼音自动查好</sub>
+<img src="docs/images/settings-input.png" alt="ArchType 设置的输入页：雾凇/万象词库、拼音/双拼/五笔方案、中英文切换、模糊音、纠错与繁体"><br>
+<b>输入</b><br>
+<sub>词库切换、全拼/7 种双拼/五笔、Shift 切换、模糊音与纠错</sub>
 </td>
 </tr>
 <tr>
 <td align="center">
-<img src="docs/images/settings-voice.png" alt="ArchType 设置的语音页：语音输入开关、语音键选右 Alt、识别模型已下载"><br>
-<b>语音</b><br>
-<sub>开关、换语音键</sub>
+<img src="docs/images/settings-emoji.png" alt="ArchType 设置的表情页：打字时推荐 emoji、表情面板快捷键"><br>
+<b>表情</b><br>
+<sub>打字推荐 emoji 与表情面板快捷键</sub>
 </td>
 <td align="center">
-<img src="docs/images/settings-update.png" alt="ArchType 设置的更新页：有新版本 0.3.5，下载并安装按钮，下面是更新内容"><br>
+<img src="docs/images/settings-voice.png" alt="ArchType 设置的语音页：语音输入开关、语音键、麦克风与离线语音模型下载"><br>
+<b>语音</b><br>
+<sub>语音键、麦克风选择与离线识别模型管理</sub>
+</td>
+</tr>
+<tr>
+<td align="center">
+<img src="docs/images/settings-translate.png" alt="ArchType 设置的翻译页：互译开关、目标语言、正式语气、离线翻译模型"><br>
+<b>翻译</b><br>
+<sub>13 语互译：本地离线模型、B 站免费接口或自定义服务</sub>
+</td>
+<td align="center">
+<img src="docs/images/settings-words.png" alt="ArchType 设置的自定义词页：添加词与编码、搜索、导入导出与词条列表"><br>
+<b>自定义词</b><br>
+<sub>填词自动查拼音，支持自定义编码、搜索与导入导出</sub>
+</td>
+</tr>
+<tr>
+<td align="center">
+<img src="docs/images/settings-stats.png" alt="ArchType 设置的统计页：今日与累计输入统计、按键热力图与 Top 5 按键"><br>
+<b>统计</b><br>
+<sub>纯本地按天统计字数、速度、按键热力图与候选命中</sub>
+</td>
+<td align="center">
+<img src="docs/images/settings-update.png" alt="ArchType 设置的更新页：当前版本 0.9.5、检查更新、自动检查更新与 Beta 计划"><br>
 <b>更新</b><br>
-<sub>有新版本发通知，点一下装好</sub>
+<sub>检查新版本、自动通知与 Beta 计划开关</sub>
 </td>
 </tr>
 </table>
