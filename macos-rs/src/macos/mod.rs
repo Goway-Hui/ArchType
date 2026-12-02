@@ -100,7 +100,7 @@ fn install_signal_handlers() {
         app::request_terminate();
     }
     unsafe {
-        signal(SIGTERM, on_terminate as usize);
+        signal(SIGTERM, on_terminate as *const () as usize);
     }
 }
 
@@ -128,6 +128,8 @@ fn run_input_method() {
 
     let name = NSString::from_str(&app::connection_name());
     let bundle = NSString::from_str(&app::bundle_id());
+    // 显式注册输入控制器类（IMKServer 按 Info.plist 中的 ArchTypeController 实例化）
+    controller::register();
     // 外部命令（ArchType --mode）切中英文
     external::start_listener();
     let server = unsafe {

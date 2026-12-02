@@ -37,7 +37,6 @@ unsafe extern "C" {
     static kTISPropertyBundleID: *const c_void;
     static kTISPropertyInputSourceID: *const c_void;
     static kTISPropertyInputSourceIsEnabled: *const c_void;
-    static kTISPropertyInputSourceIsSelected: *const c_void;
 }
 
 fn mode_id() -> String {
@@ -168,28 +167,6 @@ pub fn disable() -> bool {
     }
     println!("{}", if ok { "已关闭" } else { "关闭失败" });
     ok
-}
-
-/// 系统现在用的输入源是不是 ArchType；问不到是 None。
-pub fn is_current_source() -> Option<bool> {
-    let source = mode_source();
-    source.map(|source| property_bool(source, unsafe { kTISPropertyInputSourceIsSelected }))
-}
-
-/// 诊断用：登记了没有、打开了没有、是不是正在用。
-pub fn source_summary() -> String {
-    match mode_source() {
-        None => format!("系统里没有登记（没找到 {}）", mode_id()),
-        Some(source) => {
-            let enabled = property_bool(source, unsafe { kTISPropertyInputSourceIsEnabled });
-            let selected = property_bool(source, unsafe { kTISPropertyInputSourceIsSelected });
-            format!(
-                "已登记，{}{}",
-                if enabled { "已打开" } else { "没打开" },
-                if selected { "，正在用" } else { "" }
-            )
-        }
-    }
 }
 
 /// `--uninstall`：关掉输入源、停掉别的 ArchType 进程、从 LaunchServices 去掉登记、删掉程序。

@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker};
+use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
     NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSTextField,
@@ -1176,8 +1176,7 @@ fn show_about_panel() {
     alert.runModal();
 }
 
-/// 给 `mod.rs` 用：当前进程的输入控制器类名要和 Info.plist 一致。
-#[allow(dead_code)]
-pub fn controller_class_name() -> &'static str {
-    "ArchTypeController"
+/// 向 Objective-C 运行时显式注册 `ArchTypeController`（供 `IMKServer` 按 Info.plist 查找）。
+pub fn register() {
+    let _ = Controller::class();
 }
