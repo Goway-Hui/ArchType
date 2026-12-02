@@ -61,23 +61,81 @@ fn cache_path(path: &Path) -> std::path::PathBuf {
 
 /// 快照可能落的位置：先放词库旁边，写不进去（比如 /usr/share 只读）
 /// 再放 XDG 缓存目录。
-fn cache_paths(path: &Path) -> Vec<std::path::PathBuf> {
+fn path_hash(path: &Path) -> u64 {
+    // 用 FNV-1a 给路径算个短名字，避免不同词库撞在一起
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in path.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x1000_0000_01b3);
+    }
+    hash
+}
+
+fn user_cache_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .map(|dir| std::path::PathBuf::from(dir).join("ArchType").join("cache"))
+            .or_else(|| {
+                std::env::var_os("USERPROFILE").map(|home| {
+                    std::path::PathBuf::from(home)
+                        .join("AppData")
+                        .join("Local")
+                        .join("ArchType")
+                        .join("cache")
+                })
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache"))
+            })
+            .map(|base| base.join("archtype"))
+    }
+}
+
+fn cache_paths(path: &Path, src_len: u64, src_mtime: u64) -> Vec<std::path::PathBuf> {
     let mut out = vec![cache_path(path)];
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache"))
-        });
-    if let Some(base) = base {
-        // 用 FNV-1a 给路径算个短名字，避免不同词库撞在一起
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in path.to_string_lossy().as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x1000_0000_01b3);
+    if let Some(dir) = user_cache_dir() {
+        let hash = path_hash(path);
+        // Windows 上正在映射中的旧快照文件无法原地替换：带 (len, mtime) 后缀使词库升级时直接写新文件，
+        // 多个 TSF 宿主进程共享同一份只读物理页，互不阻塞
+        if cfg!(windows) {
+            out.push(dir.join(format!("{hash:016x}-{src_len}-{src_mtime}.wcache")));
+        } else {
+            out.push(dir.join(format!("{hash:016x}.wcache")));
         }
-        out.push(base.join("archtype").join(format!("{hash:016x}.wcache")));
     }
     out
+}
+
+/// 清理同词库旧版本快照（尽力删除，忽略仍被其它进程映射占用的旧文件）。
+fn prune_stale_caches(written: &Path, path: &Path) {
+    if !cfg!(windows) {
+        return;
+    }
+    let Some(dir) = written.parent() else {
+        return;
+    };
+    let prefix = format!("{:016x}-", path_hash(path));
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let candidate = entry.path();
+        if candidate == written {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(&prefix) && name.ends_with(".wcache") {
+            let _ = fs::remove_file(candidate);
+        }
+    }
 }
 
 /// 源文件的 (大小, 修改时间秒)。拿不到就不用缓存。
@@ -699,7 +757,7 @@ impl MemoryLexicon {
         let Some((len, mtime)) = source_stamp(path) else {
             return Self::from_tsv_path(path);
         };
-        let candidates = cache_paths(path);
+        let candidates = cache_paths(path, len, mtime);
         for cache in &candidates {
             if let Ok(blob) = Blob::open(cache) {
                 if let Some(lex) = Self::read_blob(Arc::new(blob), len, mtime) {
@@ -708,9 +766,10 @@ impl MemoryLexicon {
             }
         }
         let lex = Self::from_tsv_path(path)?;
-        // 写失败不算错误：只读目录会退到 XDG 缓存目录，那里也不行就算了
+        // 写失败不算错误：只读目录会退到用户缓存目录，那里也不行就算了
         for cache in &candidates {
             if lex.write_cache(cache, len, mtime).is_ok() {
+                prune_stale_caches(cache, path);
                 break;
             }
         }

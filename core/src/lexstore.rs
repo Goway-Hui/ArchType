@@ -77,18 +77,76 @@ impl<T: Copy> Arr<T> {
     }
 }
 
-/// 快照文件的内容：Unix 上 mmap 进来（只读、私有映射），别的平台读进一块 8 字节对齐的堆内存。
+/// 快照文件的内容：Unix 上用 `mmap`、Windows 上用 `CreateFileMappingW` + `MapViewOfFile`
+/// 建立只读共享映射（多进程共享同一份内核页缓存物理页），其它平台退回读进 8 字节对齐堆内存。
 pub(crate) struct Blob {
     ptr: *const u8,
     len: usize,
     #[allow(dead_code)]
     heap: Vec<u64>,
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     mapped: bool,
 }
 
 unsafe impl Send for Blob {}
 unsafe impl Sync for Blob {}
+
+#[cfg(windows)]
+mod win_mmap {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    const PAGE_READONLY: u32 = 0x02;
+    const FILE_MAP_READ: u32 = 0x0004;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileMappingW(
+            h_file: *mut c_void,
+            lp_file_mapping_attributes: *const c_void,
+            fl_protect: u32,
+            dw_maximum_size_high: u32,
+            dw_maximum_size_low: u32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn MapViewOfFile(
+            h_file_mapping_object: *mut c_void,
+            dw_desired_access: u32,
+            dw_file_offset_high: u32,
+            dw_file_offset_low: u32,
+            dw_number_of_bytes_to_map: usize,
+        ) -> *mut c_void;
+        fn UnmapViewOfFile(lp_base_address: *const c_void) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    pub(super) fn map_readonly(file: &std::fs::File, len: usize) -> std::io::Result<*const u8> {
+        unsafe {
+            let mapping = CreateFileMappingW(
+                file.as_raw_handle(),
+                std::ptr::null(),
+                PAGE_READONLY,
+                0,
+                0,
+                std::ptr::null(),
+            );
+            if mapping.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            let ptr = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, len);
+            // 视图映射建立后即可关闭 section 句柄；内核在 UnmapViewOfFile 前维持共享物理页
+            let _ = CloseHandle(mapping);
+            if ptr.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(ptr as *const u8)
+        }
+    }
+
+    pub(super) unsafe fn unmap(ptr: *const u8) {
+        let _ = UnmapViewOfFile(ptr as *const c_void);
+    }
+}
 
 impl Blob {
     /// 复制一份字节（测试、读不了映射的平台用）。
@@ -143,13 +201,39 @@ impl Blob {
                 mapped: true,
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let file = std::fs::File::open(path)?;
+            let len = usize::try_from(file.metadata()?.len())
+                .map_err(|_| std::io::Error::other("快照太大"))?;
+            if len == 0 {
+                return Ok(Blob::from_bytes(&[]));
+            }
+            // 只读文件映射：同一文件被多个 TSF 宿主进程打开时，Windows 内核自动共享只读物理页；
+            // 少数不支持文件映射的环境（如受限网络盘）平滑退回读堆内存
+            match win_mmap::map_readonly(&file, len) {
+                Ok(ptr) => Ok(Blob {
+                    ptr,
+                    len,
+                    heap: Vec::new(),
+                    mapped: true,
+                }),
+                Err(_) => Blob::read(path),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             Blob::read(path)
         }
     }
 
-    /// 整个文件读进一块 8 字节对齐的堆内存（没有 mmap 的平台用）：直接读进去，不先读一份再复制。
+    /// 是否由操作系统文件映射支撑（零堆拷贝、多进程共享只读物理页）。
+    #[cfg(test)]
+    pub(crate) fn is_mapped(&self) -> bool {
+        self.mapped
+    }
+
+    /// 整个文件读进一块 8 字节对齐的堆内存（没有映射或映射失败时的回退）：直接读进去，不先读一份再复制。
     #[cfg_attr(unix, allow(dead_code))]
     pub(crate) fn read(path: &std::path::Path) -> std::io::Result<Blob> {
         use std::io::Read;
@@ -205,6 +289,13 @@ impl Drop for Blob {
             // 安全：ptr/len 就是 mmap 给的
             unsafe {
                 libc::munmap(self.ptr as *mut libc::c_void, self.len);
+            }
+        }
+        #[cfg(windows)]
+        if self.mapped {
+            // 安全：ptr 就是 MapViewOfFile 给的基址
+            unsafe {
+                win_mmap::unmap(self.ptr);
             }
         }
     }
@@ -569,7 +660,11 @@ mod tests {
         let path = std::env::temp_dir().join(format!("wowtype_blob_{}.bin", std::process::id()));
         let data: Vec<u8> = (0..1000u32).map(|i| (i * 7) as u8).collect();
         std::fs::write(&path, &data).unwrap();
-        assert_eq!(Blob::open(&path).unwrap().bytes(), &data[..]);
+        let opened = Blob::open(&path).unwrap();
+        assert_eq!(opened.bytes(), &data[..]);
+        #[cfg(any(unix, windows))]
+        assert!(opened.is_mapped(), "Unix 与 Windows 应使用 OS 只读文件映射");
+        drop(opened);
         assert_eq!(Blob::read(&path).unwrap().bytes(), &data[..]);
         std::fs::write(&path, b"").unwrap();
         assert!(Blob::open(&path).unwrap().bytes().is_empty());
