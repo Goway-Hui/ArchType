@@ -18,10 +18,10 @@ use windows::Win32::System::LibraryLoader::{
 #[cfg(target_arch = "x86_64")]
 use windows::Win32::System::Registry::KEY_WOW64_32KEY;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW,
-    RegSetValueExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
-    KEY_WRITE, REG_CREATE_KEY_DISPOSITION, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS,
-    REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW,
+    RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    KEY_READ, KEY_WRITE, REG_CREATE_KEY_DISPOSITION, REG_DWORD, REG_OPTION_NON_VOLATILE,
+    REG_SAM_FLAGS, REG_SZ,
 };
 
 use crate::{CLSID_TEXTSERVICE, GUID_PROFILE, TSF_CATEGORIES};
@@ -353,19 +353,68 @@ pub fn disable_profile() -> Result<(), String> {
         let Some(language_id) = language_id_for(&key) else {
             continue;
         };
+        let key_path = format!(r"{USER_PROFILE_KEY}\{key}");
         let value_name = profile_value_name(language_id, &clsid, &profile);
-        // ILOT_UNINSTALL = 0x00000001：通知 ctfmon/任务栏立即撤掉该输入法条目
-        let _ = call_install_layout_or_tip(&value_name, 0x0000_0001);
-        match delete_value(
-            HKEY_CURRENT_USER,
-            &format!(r"{USER_PROFILE_KEY}\{key}"),
-            &value_name,
-        ) {
+        // 仅在该语言下还有其它输入法条目时才调用 ILOT_UNINSTALL；
+        // 否则 Windows 会把整个 zh-* 语言键一并删掉，误删用户的中文语言配置。
+        if has_other_input_methods(&key_path, &value_name) {
+            let _ = call_install_layout_or_tip(&value_name, 0x0000_0001);
+        }
+        match delete_value(HKEY_CURRENT_USER, &key_path, &value_name) {
             ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => {}
             other => return Err(format!("删输入法条目失败：错误码 {}", other.0)),
         }
     }
     Ok(())
+}
+
+/// 判断 `HKCU\<key_path>` 下除了 `exclude_name` 以外是否还有其它 `<LCID>:*` 输入法条目。
+fn has_other_input_methods(key_path: &str, exclude_name: &str) -> bool {
+    let path_w = crate::paths::wide(key_path);
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(path_w.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            return false;
+        }
+        let mut index = 0u32;
+        let mut buf = vec![0u16; 256];
+        let mut found = false;
+        loop {
+            let mut len = buf.len() as u32;
+            let err = RegEnumValueW(
+                hkey,
+                index,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            );
+            match err {
+                ERROR_NO_MORE_ITEMS => break,
+                ERROR_MORE_DATA if buf.len() < 2048 => buf.resize(buf.len() * 2, 0),
+                ERROR_SUCCESS => {
+                    let name = String::from_utf16_lossy(&buf[..len as usize]);
+                    if !name.eq_ignore_ascii_case(exclude_name) && name.contains(':') {
+                        found = true;
+                        break;
+                    }
+                    index += 1;
+                }
+                _ => break,
+            }
+        }
+        let _ = RegCloseKey(hkey);
+        found
+    }
 }
 
 /// 动态调用 `input.dll!InstallLayoutOrTip` 让输入法列表改动立刻生效（不强依赖导入库）。
