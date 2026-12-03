@@ -3,6 +3,7 @@
   "id": "io.github.gowayhui.archtype.settings",
   "version": "0.9.5",
   "build": 1,
+  "icon": "../icons/windows/archtype.png",
   "singleInstance": true,
   "rust": "."
 }

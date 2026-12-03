@@ -50,9 +50,10 @@ if ($SettingsDir -ne "") {
     $wixArgs += @("-d", "SettingsDir=")
 }
 
-# Active Setup 的 Version 必须用逗号分隔四段整数（0,9,3,0），写点号会被 Windows 截断为 0,0 导致升级不重跑
+# WiX <Package Version> 只接受纯数字四段以内版本号，预发布版（如 0.9.6-beta.1）要剥离后缀
 $numericParts = @($Version -replace '[^0-9.].*$', '' -split '\.' | Where-Object { $_ -ne '' })
 while ($numericParts.Count -lt 4) { $numericParts += '0' }
+$msiVersion = ($numericParts[0..2] -join '.')
 $activeSetupVersion = ($numericParts[0..3] -join ',')
 
 $msi = Join-Path (Resolve-Path $OutDir).Path "ArchType-$Version-x64.msi"
@@ -60,7 +61,7 @@ $msi = Join-Path (Resolve-Path $OutDir).Path "ArchType-$Version-x64.msi"
 # 每个 -d 的值都要单独引用：路径里有空格、或者写成 (Get-Location).Path 时，
 # PowerShell 会把括号当字面量传给 wix，wix 就把它当成输入文件了
 wix build -arch x64 -o "$msi" `
-    -d "Version=$Version" `
+    -d "Version=$msiVersion" `
     -d "ActiveSetupVersion=$activeSetupVersion" `
     -d "SourceDir=$source" `
     -d "DataDir=$data" `

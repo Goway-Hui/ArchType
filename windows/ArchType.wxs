@@ -16,6 +16,8 @@
            Scope="perMachine" Compressed="yes">
     <MajorUpgrade DowngradeErrorMessage="已经装了更新的 ArchType。" />
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="ArchTypeIcon" SourceFile="$(var.RepoDir)\icons\windows\archtype.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ArchTypeIcon" />
 
     <!-- 当前用户的输入法条目：安装后立刻写，真正卸载前删掉（MajorUpgrade 升级期不删）。
          必须是 deferred：Type 18（exe 来自安装目录）的立即执行版本只能在 InstallFinalize
@@ -36,10 +38,11 @@
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLDIR" Name="ArchType">
-        <!-- 输入法本体：TSF COM 服务 + 命令行工具（64 位） -->
+        <!-- 输入法本体：TSF COM 服务 + 命令行工具（64 位）+ 图标 -->
         <Component Id="InputMethod" Guid="3A6F1C2D-8B4E-4A79-9C31-5E2F7D0B6A18">
           <File Id="tsf_dll" Source="$(var.SourceDir)\archtype_tsf.dll" KeyPath="yes" />
           <File Id="archtype_exe" Source="$(var.SourceDir)\archtype.exe" />
+          <File Id="archtype_ico" Source="$(var.RepoDir)\icons\windows\archtype.ico" />
         </Component>
 
         <!-- 32 位应用的输入法（WOW6432Node 注册由 32 位组件自动重定向） -->
@@ -52,7 +55,8 @@
         <Component Id="Settings" Guid="C92A5E17-4D8B-4A26-B7C3-0F6E1D8B4A59">
           <File Id="settings_exe" Source="$(var.SettingsDir)\ArchType 设置.exe" KeyPath="yes">
             <Shortcut Id="SettingsStartMenu" Directory="ProgramMenuFolder"
-                      Name="ArchType 设置" WorkingDirectory="INSTALLDIR" Advertise="no" />
+                      Name="ArchType 设置" WorkingDirectory="INSTALLDIR"
+                      Icon="ArchTypeIcon" Advertise="no" />
           </File>
         </Component>
         <Directory Id="NshDir" Name="nsh" />
@@ -121,22 +125,32 @@
             <RegistryValue Name="Enable" Type="integer" Value="1" />
             <RegistryKey Key="LanguageProfile\0x00000804\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}">
               <RegistryValue Name="Description" Type="string" Value="ArchType 拼音" />
+              <RegistryValue Name="IconFile" Type="string" Value="[INSTALLDIR]archtype.ico" />
+              <RegistryValue Name="IconIndex" Type="integer" Value="0" />
               <RegistryValue Name="Enable" Type="integer" Value="1" />
             </RegistryKey>
             <RegistryKey Key="LanguageProfile\0x00001004\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}">
               <RegistryValue Name="Description" Type="string" Value="ArchType 拼音" />
+              <RegistryValue Name="IconFile" Type="string" Value="[INSTALLDIR]archtype.ico" />
+              <RegistryValue Name="IconIndex" Type="integer" Value="0" />
               <RegistryValue Name="Enable" Type="integer" Value="1" />
             </RegistryKey>
             <RegistryKey Key="LanguageProfile\0x00000404\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}">
               <RegistryValue Name="Description" Type="string" Value="ArchType 拼音" />
+              <RegistryValue Name="IconFile" Type="string" Value="[INSTALLDIR]archtype.ico" />
+              <RegistryValue Name="IconIndex" Type="integer" Value="0" />
               <RegistryValue Name="Enable" Type="integer" Value="1" />
             </RegistryKey>
             <RegistryKey Key="LanguageProfile\0x00000C04\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}">
               <RegistryValue Name="Description" Type="string" Value="ArchType 拼音" />
+              <RegistryValue Name="IconFile" Type="string" Value="[INSTALLDIR]archtype.ico" />
+              <RegistryValue Name="IconIndex" Type="integer" Value="0" />
               <RegistryValue Name="Enable" Type="integer" Value="1" />
             </RegistryKey>
             <RegistryKey Key="LanguageProfile\0x00001404\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}">
               <RegistryValue Name="Description" Type="string" Value="ArchType 拼音" />
+              <RegistryValue Name="IconFile" Type="string" Value="[INSTALLDIR]archtype.ico" />
+              <RegistryValue Name="IconIndex" Type="integer" Value="0" />
               <RegistryValue Name="Enable" Type="integer" Value="1" />
             </RegistryKey>
           </RegistryKey>

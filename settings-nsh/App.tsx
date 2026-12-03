@@ -24,10 +24,11 @@ import {
 } from "./ui";
 import {
   BILIBILI_URL, arrowKeyItems, biliModelItems, candidateShadeItems, emojiKeyItems, engineOf,
-  fuzzyGroups, initialModeItems, issuesUrl, layoutItems, micDeviceChoices, providerIndexOf,
-  providerItems, punctStyleItems, selectKeyItems, shiftItems, shuangpinItems, themeItems, tips,
-  toggleKeyItems, translateEngineItems, translateEngineNotes, translateModeKeyItems,
-  translateTargetItems, translateProviders, voiceKeyItems, windowModeItems, withCurrentKey,
+  fuzzyGroups, initialModeItems, issuesUrl, layoutItems, macEmojiKeyItems, micDeviceChoices,
+  providerIndexOf, providerItems, punctStyleItems, selectKeyItems, shiftItems, shuangpinItems,
+  themeItems, tips, toggleKeyItems, translateEngineItems, translateEngineNotes,
+  translateModeKeyItems, translateTargetItems, translateProviders, voiceKeyItems,
+  windowModeItems, windowsEmojiKeyItems, withCurrentKey,
 } from "./options";
 
 const installGuideUrl = "https://github.com/Goway-Hui/ArchType/blob/main/docs/INSTALL.md";
@@ -44,6 +45,12 @@ const pageIcons = [
   refreshIcon,
 ];
 
+
+const platformName = Config.platform();
+const isWindows = platformName === "windows";
+const isMac = platformName === "macos";
+const isLinux = !isWindows && !isMac;
+const metaKeyLabel = isWindows ? "Win" : isMac ? "Cmd" : "Super";
 
 const keySpecialNames: Record<string, string> = {
   Escape: "Esc",
@@ -68,8 +75,8 @@ const keySpecialNames: Record<string, string> = {
   ControlRight: "Ctrl",
   AltLeft: "Alt",
   AltRight: "Alt",
-  MetaLeft: "Super",
-  MetaRight: "Super",
+  MetaLeft: metaKeyLabel,
+  MetaRight: metaKeyLabel,
   ContextMenu: "Menu",
   Space: "Space",
   ArrowLeft: "左箭头",
@@ -215,11 +222,11 @@ const keyboardRows: { code: string | null; label: string; weight: number }[][] =
   ],
   [
     { code: "ControlLeft", label: "Ctrl", weight: 1.25 },
-    { code: "MetaLeft", label: "Super", weight: 1.25 },
-    { code: "AltLeft", label: "Alt", weight: 1.25 },
+    { code: "MetaLeft", label: metaKeyLabel, weight: 1.25 },
+    { code: "AltLeft", label: isMac ? "Option" : "Alt", weight: 1.25 },
     { code: "Space", label: "Space", weight: 6.25 },
-    { code: "AltRight", label: "Alt", weight: 1.25 },
-    { code: "MetaRight", label: "Super", weight: 1.25 },
+    { code: "AltRight", label: isMac ? "Option" : "Alt", weight: 1.25 },
+    { code: "MetaRight", label: metaKeyLabel, weight: 1.25 },
     { code: "ContextMenu", label: "Menu", weight: 1.25 },
     { code: "ControlRight", label: "Ctrl", weight: 1.25 },
   ],
@@ -528,11 +535,11 @@ function App() {
   const shuangpin = signal(Config.get("ShuangpinScheme") || "Ziranma");
   const typo = signal(boolOf(Config.get("TypoCorrection"), true));
   const shiftToggle = signal(Config.get("ShiftToggle") || "Both");
-  const shiftConflicts = signal(Config.shiftConflicts());
-  const shiftFreed = signal(Config.shiftFreeState());
+  const shiftConflicts = signal(isLinux ? Config.shiftConflicts() : "");
+  const shiftFreed = signal(isLinux ? Config.shiftFreeState() : "");
   const shiftFreeOnState = signal(shiftFreed() !== "");
   const shiftConflictVisible = computed(
-    () => shiftToggle() !== "Off" && (shiftConflicts() !== "" || shiftFreed() !== ""),
+    () => isLinux && shiftToggle() !== "Off" && (shiftConflicts() !== "" || shiftFreed() !== ""),
   );
   const shiftConflictText = computed(() => {
     const names = shiftConflicts()
@@ -549,7 +556,13 @@ function App() {
     Object.fromEntries(fuzzyGroups.map((group) => [group.key, boolOf(Config.get(group.key), group.default)])),
   );
   const emojiSuggest = signal(boolOf(Config.get("EmojiSuggest"), true));
-  const emojiKey = signal(Config.get("EmojiKey") || "Super+period");
+  const defaultEmojiKey = isLinux ? "Super+period" : "Control+period";
+  const emojiKey = signal(Config.get("EmojiKey") || defaultEmojiKey);
+  const emojiKeyPresets = isWindows
+    ? windowsEmojiKeyItems
+    : isMac
+      ? macEmojiKeyItems
+      : emojiKeyItems;
   const voiceOn = signal(boolOf(Config.get("Voice"), true));
   const voiceKey = signal(Config.get("VoiceKey") || "Alt_R");
   const voiceCopy = signal(boolOf(Config.get("VoiceCopy"), false));
@@ -753,11 +766,19 @@ function App() {
     if (arrowKeys() === "Caret") return "↑ ↓ 选词，← → 在拼音里移动光标";
     return layout() === "Vertical" ? "↑ ↓ 选词，← → 翻页" : "← → 选词，↑ 上一页，↓ 展开更多候选";
   });
-  const fcitxRunning = signal(Config.fcitxRunning());
-  const fcitxStatus = computed(() => (fcitxRunning() ? "fcitx5 正在运行" : "fcitx5 没在运行"));
-  const fcitxHint = computed(() =>
-    fcitxRunning() ? "ArchType 已加载，改了设置会自动生效" : "在桌面设置里让 fcitx5 启动后再打字",
-  );
+  const fcitxRunning = signal(isLinux ? Config.fcitxRunning() : true);
+  const fcitxStatus = computed(() => {
+    if (isWindows) return "ArchType 拼音（Windows TSF）";
+    if (isMac) return "ArchType 拼音（macOS）";
+    return fcitxRunning() ? "fcitx5 正在运行" : "fcitx5 没在运行";
+  });
+  const fcitxHint = computed(() => {
+    if (isWindows) return "常用设置改完即生效；更换词库或整句模型需重开应用";
+    if (isMac) return "改了设置会自动生效";
+    return fcitxRunning()
+      ? "ArchType 已加载，改了设置会自动生效"
+      : "在桌面设置里让 fcitx5 启动后再打字";
+  });
   const keysMinus = signal(boolOf(Config.get("PageKeysMinusEqual"), true));
   const keysBracket = signal(boolOf(Config.get("PageKeysBracket"), false));
   const keysComma = signal(boolOf(Config.get("PageKeysCommaPeriod"), false));
@@ -836,7 +857,7 @@ function App() {
       const error = Config.nnlmImport(bytes);
       if (error === "") {
         nnlmRaw.set(Config.nnlmState());
-        nnlmMessage.set("已导入，重启输入法后生效");
+        nnlmMessage.set(isWindows ? "已导入，新打开的应用里生效" : "已导入，重启输入法后生效");
         Config.reloadConfig();
       } else {
         nnlmMessage.set(error);
@@ -866,7 +887,11 @@ function App() {
     }
     if (state === "downloading") return "正在连接…";
     if (state === "installing") return "正在安装…";
-    if (state.startsWith("done:")) return `装好了 ${state.slice(5)}，已切过去，几秒后生效`;
+    if (state.startsWith("done:")) {
+      return isWindows
+        ? `装好了 ${state.slice(5)}，已切过去，新打开的应用里生效`
+        : `装好了 ${state.slice(5)}，已切过去，几秒后生效`;
+    }
     if (state.startsWith("error:")) return `没装好：${state.slice(6)}`;
     const version = lexiconWanxiangVersion();
     if (!version) return "词更多，要下载约 20 MB";
@@ -1076,25 +1101,33 @@ function App() {
     }
     if (state === "verifying") return "正在校验下载的文件…";
     if (state === "installing") return "等待授权，正在安装…";
-    if (state.startsWith("done:")) return `已安装 ${state.slice(5)}，重启输入法后生效`;
+    if (state.startsWith("done:")) {
+      const doneVer = state.slice(5);
+      if (isWindows) {
+        return doneVer.includes("生效") ? `已安装 ${doneVer}` : `已安装 ${doneVer}，重新打开应用后生效`;
+      }
+      return `已安装 ${doneVer}，重启输入法后生效`;
+    }
     if (state.startsWith("error:")) return state.slice(6);
     return "";
   });
 
   const runCheckUpdate = () => {
     updateState.set("检查中…");
-    const result: { ok: boolean; tag?: string; newer?: boolean; url?: string; notes?: string; error?: string } =
-      JSON.parse(Config.checkUpdate());
-    if (!result.ok) {
-      updateState.set(`失败：${result.error ?? "未知错误"}`);
-      return;
-    }
-    updateTag.set(result.newer ? (result.tag ?? "") : "");
-    updateState.set(result.newer ? "可以下载安装" : "已是最新");
-    updateUrl.set(result.url ?? "");
-    // 已是最新时那一版说明不是「要更新到的东西」,不显示。
-    updateNotes.set(result.newer ? (result.notes ?? "") : "");
-    updateRelease.set(result.newer ? JSON.stringify(result) : "");
+    setTimeout(() => {
+      const result: { ok: boolean; tag?: string; newer?: boolean; url?: string; notes?: string; error?: string } =
+        JSON.parse(Config.checkUpdate());
+      if (!result.ok) {
+        updateState.set(`失败：${result.error ?? "未知错误"}`);
+        return;
+      }
+      updateTag.set(result.newer ? (result.tag ?? "") : "");
+      updateState.set(result.newer ? "可以下载安装" : "已是最新");
+      updateUrl.set(result.url ?? "");
+      // 已是最新时那一版说明不是「要更新到的东西」,不显示。
+      updateNotes.set(result.newer ? (result.notes ?? "") : "");
+      updateRelease.set(result.newer ? JSON.stringify(result) : "");
+    }, 16);
   };
 
 
@@ -1327,7 +1360,9 @@ function App() {
               <Text style={{ color: ui().muted, fontSize: 12 }}>输入法</Text>
               <Card>
                 <Row title={fcitxStatus()} subtitle={fcitxHint()}>
-                  <SmallButton title="重启输入法" onPress={() => Config.restartFcitx()} />
+                  {isLinux ? (
+                    <SmallButton title="重启输入法" onPress={() => Config.restartFcitx()} />
+                  ) : undefined}
                 </Row>
               </Card>
 
@@ -1421,9 +1456,11 @@ function App() {
                     onChange={(value) => applyTheme(value)}
                   />
                 </Row>
-                <Row title="ArchType 蓝色主题" subtitle="选中的词是 ArchType 蓝，深色模式自动换深色版">
-                  <Toggle checked={blue()} onChange={(on) => applyBlue(on)} />
-                </Row>
+                {isLinux ? (
+                  <Row title="ArchType 蓝色主题" subtitle="选中的词是 ArchType 蓝，深色模式自动换深色版">
+                    <Toggle checked={blue()} onChange={(on) => applyBlue(on)} />
+                  </Row>
+                ) : null}
                 <Row title="候选框深浅" subtitle="候选框自己的浅色 / 深色，和上面的界面主题分开">
                   <SelectBox
                     items={candidateShadeItems}
@@ -1431,19 +1468,19 @@ function App() {
                     onChange={(value) => {
                       candidateShade.set(value);
                       Config.stateSet("candidateShade", value);
-                      applyCandidateTheme();
+                      if (isLinux) applyCandidateTheme();
                     }}
                   />
                 </Row>
-                <Row title="候选字号" subtitle="8–32 磅，改了马上生效">
+                <Row title="候选字号" subtitle={`${isLinux ? "8" : "10"}–32 磅，改了马上生效`}>
                   <StepInput
                     value={fontSize()}
-                    min={8}
+                    min={isLinux ? 8 : 10}
                     max={32}
                     onChange={(value) => {
                       fontSize.set(value);
                       Config.setFontSize(String(value));
-                      Config.restartFcitx();
+                      if (isLinux) Config.restartFcitx();
                     }}
                   />
                 </Row>
@@ -1737,7 +1774,14 @@ function App() {
                     }}
                   />
                 </Row>
-                <Row title="更多生僻字" subtitle="要装能显示它们的字体，比如 fonts-hanazono">
+                <Row
+                  title="更多生僻字"
+                  subtitle={
+                    isWindows
+                      ? "要装能显示生僻字的扩展字体（如花园明朝 / 天珩字库）"
+                      : "要装能显示它们的字体，比如 fonts-hanazono"
+                  }
+                >
                   <Toggle
                     checked={rareChars()}
                     onChange={(on) => {
@@ -1871,9 +1915,16 @@ function App() {
                     }}
                   />
                 </Row>
-                <Row title="表情面板快捷键" subtitle="按快捷键打开，打拼音或英文搜 emoji 和符号（xiao、pizza、youjiantou），方向键挑，空格或回车上屏，Esc 关闭。Super 就是 Windows 键。">
+                <Row
+                  title="表情面板快捷键"
+                  subtitle={
+                    isLinux
+                      ? "按快捷键打开，打拼音或英文搜 emoji 和符号（xiao、pizza、youjiantou），方向键挑，空格或回车上屏，Esc 关闭。Super 就是 Windows 键。"
+                      : "按快捷键打开，打拼音或英文搜 emoji 和符号（xiao、pizza、youjiantou），方向键挑，空格或回车上屏，Esc 关闭。"
+                  }
+                >
                   <SelectBox
-                    items={emojiKeyItems}
+                    items={withCurrentKey(emojiKeyPresets, emojiKey())}
                     value={emojiKey()}
                     onChange={(value) => {
                       emojiKey.set(value);
@@ -2246,20 +2297,25 @@ function App() {
                     }}
                   />
                 </Row>
-                <Row title="麦克风" subtitle="录音用的输入设备；默认用系统默认设备">
-                  <SelectBox
-                    items={[
-                      { value: "", title: "系统默认" },
-                      ...micDeviceChoices.map((name) => ({ value: name, title: name })),
-                    ]}
-                    value={micDevice()}
-                    onChange={(value) => {
-                      micDevice.set(value);
-                      save("MicDevice", value);
-                    }}
-                  />
-                </Row>
-                <Row title="同时复制到剪贴板" subtitle="要装 wl-clipboard 或 xclip">
+                {isLinux ? (
+                  <Row title="麦克风" subtitle="录音用的输入设备；默认用系统默认设备">
+                    <SelectBox
+                      items={[
+                        { value: "", title: "系统默认" },
+                        ...micDeviceChoices.map((name) => ({ value: name, title: name })),
+                      ]}
+                      value={micDevice()}
+                      onChange={(value) => {
+                        micDevice.set(value);
+                        save("MicDevice", value);
+                      }}
+                    />
+                  </Row>
+                ) : null}
+                <Row
+                  title="同时复制到剪贴板"
+                  subtitle={isLinux ? "要装 wl-clipboard 或 xclip" : "识别结果同步写入系统剪贴板"}
+                >
                   <Toggle
                     checked={voiceCopy()}
                     onChange={(on) => {
@@ -2498,7 +2554,7 @@ function App() {
                         value={translateModel() || "Index-Translate-2B"}
                         onChange={(value) => {
                           translateModel.set(value);
-                          Config.set("TranslateModel", value);
+                          save("TranslateModel", value);
                         }}
                       />
                     </Row>
@@ -2567,7 +2623,14 @@ function App() {
                     onChange={(value) => customSearch.set(value)}
                   />
                 </Row>
-                <Row title="导入导出" subtitle="~/Downloads/archtype-custom-words.tsv">
+                <Row
+                  title="导入导出"
+                  subtitle={
+                    isWindows
+                      ? "下载\\archtype-custom-words.tsv"
+                      : "~/Downloads/archtype-custom-words.tsv"
+                  }
+                >
                   <SmallButton title="导出" onPress={exportCustomWords} />
                   <SmallButton title="导入" onPress={importCustomWords} />
                 </Row>
@@ -2633,12 +2696,18 @@ function App() {
                   <Row
                     title={installStatusText()}
                     subtitle={
-                      updateInstallState().startsWith("done:") ? "装好了重启一次 fcitx5" : undefined
+                      updateInstallState().startsWith("done:")
+                        ? isWindows
+                          ? "装好了重新打开设置或重开应用生效"
+                          : isMac
+                            ? "装好了重新打开设置生效"
+                            : "装好了重启一次 fcitx5"
+                        : undefined
                     }
                   >
                     {updateInstallState().startsWith("done:") ? (
                       <SmallButton
-                        title="重启输入法"
+                        title={isLinux ? "重启输入法" : "重新打开设置"}
                         tone="accent"
                         onPress={() => Config.updateFinishRestart()}
                       />

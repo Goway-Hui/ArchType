@@ -77,12 +77,79 @@ fn state_home() -> String {
 /// 输入法的数据目录（和输入法进程一致）。
 fn support_dir() -> String {
     if on_windows() {
-        format!(r"{}\ArchType", std::env::var("APPDATA").unwrap_or_default())
+        Path::new(&config_home())
+            .join("ArchType")
+            .to_string_lossy()
+            .to_string()
     } else if on_macos() {
         format!("{}/Library/Application Support/ArchType", home())
     } else {
         format!("{}/archtype", data_home())
     }
+}
+
+/// 按当前平台分隔符拼接子路径。
+fn join_path(dir: &str, name: &str) -> String {
+    Path::new(dir).join(name).to_string_lossy().to_string()
+}
+
+/// Windows 安装目录（优先读 `HKLM\SOFTWARE\ArchType\InstallDir`，否则取当前 exe 所在目录）。
+#[cfg(windows)]
+fn windows_install_dir() -> Option<String> {
+    use windows::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_SZ, RegCloseKey, RegOpenKeyExW,
+        RegQueryValueExW,
+    };
+    use windows::core::{PCWSTR, w};
+
+    let from_reg = unsafe {
+        let mut hkey = windows::Win32::System::Registry::HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\ArchType"),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut hkey,
+        )
+        .is_ok()
+        {
+            let mut buf = [0u16; 1024];
+            let mut bytes = (buf.len() * 2) as u32;
+            let mut kind = REG_SZ;
+            let ok = RegQueryValueExW(
+                hkey,
+                w!("InstallDir"),
+                None,
+                Some(&mut kind),
+                Some(buf.as_mut_ptr() as *mut u8),
+                Some(&mut bytes),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            if ok && bytes >= 2 {
+                let len = (bytes as usize / 2).min(buf.len());
+                let text = String::from_utf16_lossy(&buf[..len])
+                    .trim_end_matches('\0')
+                    .trim()
+                    .to_string();
+                if !text.is_empty() { Some(text) } else { None }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    from_reg.or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string()))
+    })
+}
+
+#[cfg(not(windows))]
+fn windows_install_dir() -> Option<String> {
+    None
 }
 
 /// 设置界面跑在哪：路径、重载方式随平台不同。
@@ -146,7 +213,7 @@ fn classicui_path() -> String {
 
 fn state_path() -> String {
     if on_macos() || on_windows() {
-        format!("{}/state.json", support_dir())
+        join_path(&support_dir(), "state.json")
     } else {
         format!("{}/archtype/state.json", state_home())
     }
@@ -380,6 +447,7 @@ impl Drop for TempFile {
 fn curl(url: &str, key: &str, body: Option<&str>, timeout: u32) -> Result<String, String> {
     use std::io::Write;
     let mut command = std::process::Command::new("curl");
+    archtype_net::hide_console(&mut command);
     command
         .arg("-sSL")
         .arg("--fail")
@@ -673,7 +741,9 @@ fn update_set_state(state: String) {
 /// 下载一个文件到 path，期间更新进度（轮询 .part 的大小）。
 fn update_download(url: &str, path: &str, total_hint: u64) -> Result<(), String> {
     let part = format!("{path}.part");
-    let mut child = std::process::Command::new("curl")
+    let mut cmd = std::process::Command::new("curl");
+    archtype_net::hide_console(&mut cmd);
+    let mut child = cmd
         .args([
             "-sSL",
             "--fail",
@@ -722,23 +792,24 @@ fn url_ok(url: &str) -> bool {
     if url.is_empty() {
         return false;
     }
-    std::process::Command::new("curl")
-        .args([
-            "-sS",
-            "-I",
-            "-L",
-            "--fail",
-            "--max-time",
-            "20",
-            "-A",
-            &format!("ArchType/{}", Config::version()),
-            "-o",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-            url,
-        ])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    let mut cmd = std::process::Command::new("curl");
+    archtype_net::hide_console(&mut cmd);
+    cmd.args([
+        "-sS",
+        "-I",
+        "-L",
+        "--fail",
+        "--max-time",
+        "20",
+        "-A",
+        &format!("ArchType/{}", Config::version()),
+        "-o",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
+        url,
+    ])
+    .status()
+    .map(|status| status.success())
+    .unwrap_or(false)
 }
 
 /// 后台线程：下载包 → 按 SHA256SUMS 校验 → 用 pkexec 交给包管理器安装。
@@ -865,18 +936,27 @@ fn write_custom_lines(path: &str, lines: &[String]) -> bool {
 }
 
 fn md5_of(path: &str) -> Result<String, String> {
-    let output = std::process::Command::new("md5sum")
-        .arg(path)
-        .output()
-        .map_err(|error| format!("跑不了 md5sum：{error}"))?;
-    if !output.status.success() {
-        return Err("md5sum 失败".to_string());
+    use md5::{Digest, Md5};
+    use std::io::Read;
+    let mut file = fs::File::open(path).map_err(|error| format!("读不了语音包：{error}"))?;
+    let mut hasher = Md5::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|error| format!("读不了语音包：{error}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_string())
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(32);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
 }
 
 fn unzip_voice(pack: &str, folder: &str) -> Result<(), String> {
@@ -1220,7 +1300,7 @@ impl Config {
     /// archtype.conf 的完整路径。
     pub fn config_path() -> String {
         if on_macos() || on_windows() {
-            format!("{}/archtype.conf", support_dir())
+            join_path(&support_dir(), "archtype.conf")
         } else {
             format!("{}/fcitx5/conf/archtype.conf", config_home())
         }
@@ -1235,9 +1315,25 @@ impl Config {
         }
     }
 
+    /// 运行平台："linux" / "macos" / "windows"。
+    pub fn platform() -> String {
+        if on_macos() {
+            "macos".to_string()
+        } else if on_windows() {
+            "windows".to_string()
+        } else {
+            "linux".to_string()
+        }
+    }
+
     /// 这个界面跑在 macOS 上（UI 按它隐藏 Linux 专属的项）。
     pub fn platform_is_macos() -> bool {
         on_macos()
+    }
+
+    /// 这个界面跑在 Windows 上。
+    pub fn platform_is_windows() -> bool {
+        on_windows()
     }
 
     /// 读 archtype.conf 原文；读不到返回空串。
@@ -1469,12 +1565,11 @@ impl Config {
         if let Ok(exe) = std::env::current_exe()
             && let Some(dir) = exe.parent()
             && let Ok(text) = std::fs::read_to_string(dir.join("nsh/app.json"))
-            && let Some(start) = text.find("\"version\":\"")
+            && let Ok(json) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Some(version) = json.get("version").and_then(|v| v.as_str())
+            && !version.trim().is_empty()
         {
-            let rest = &text[start + "\"version\":\"".len()..];
-            if let Some(end) = rest.find('"') {
-                return rest[..end].to_string();
-            }
+            return version.trim().to_string();
         }
         "dev".to_string()
     }
@@ -1544,14 +1639,21 @@ impl Config {
 
     /// 整句增强模型用的是哪一份：{"kind":"imported|bundled|none","path":"…"}。
     pub fn nnlm_state() -> String {
-        let imported = format!("{}/wetype/nlrgpt2_nnlm.bin", Config::data_dir());
-        if Path::new(&imported).is_file() {
-            return serde_json::json!({"kind": "imported", "path": imported}).to_string();
+        let imported = Path::new(&Config::data_dir())
+            .join("wetype")
+            .join("nlrgpt2_nnlm.bin");
+        if imported.is_file() {
+            return serde_json::json!({"kind": "imported", "path": imported.to_string_lossy()})
+                .to_string();
         }
-        for candidate in [
-            format!("{}/nnlm.bin", Config::data_dir()),
-            "/usr/share/archtype/nnlm.bin".to_string(),
-        ] {
+        let mut candidates = vec![join_path(&Config::data_dir(), "nnlm.bin")];
+        if let Some(install_dir) = windows_install_dir() {
+            candidates.push(join_path(&install_dir, "nnlm.bin"));
+        }
+        if !on_windows() {
+            candidates.push("/usr/share/archtype/nnlm.bin".to_string());
+        }
+        for candidate in candidates {
             if Path::new(&candidate).is_file() {
                 return serde_json::json!({"kind": "bundled", "path": candidate}).to_string();
             }
@@ -1769,15 +1871,19 @@ impl Config {
 
     /// 开始下载并安装更新（后台线程）。返回是否真的开始了。
     pub fn update_install_start(release: String) -> bool {
+        *UPDATE_STATE.lock().unwrap() = "downloading".to_string();
+        *UPDATE_PROGRESS.lock().unwrap() = (0, 0);
+        UPDATE_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
         #[cfg(windows)]
         {
-            return windows_update_install(release);
+            if !windows_update_install(release) {
+                *UPDATE_STATE.lock().unwrap() = "idle".to_string();
+                return false;
+            }
+            true
         }
         #[cfg(not(windows))]
         {
-            *UPDATE_STATE.lock().unwrap() = "downloading".to_string();
-            *UPDATE_PROGRESS.lock().unwrap() = (0, 0);
-            UPDATE_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
             std::thread::spawn(move || update_install_work(release));
             true
         }
@@ -1812,10 +1918,29 @@ impl Config {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            if std::process::Command::new("cmd")
-                .args(["/D", "/S", "/C", r#"ping 127.0.0.1 -n 2 >nul & "%1" %*"#])
-                .arg(&exe)
-                .args(&args)
+            let ps_quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+            let exe_q = ps_quote(&exe.to_string_lossy());
+            let script = if args.is_empty() {
+                format!("Start-Sleep -Milliseconds 800; Start-Process -FilePath {exe_q}")
+            } else {
+                let arg_list = args
+                    .iter()
+                    .map(|a| ps_quote(&a.to_string_lossy()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "Start-Sleep -Milliseconds 800; Start-Process -FilePath {exe_q} -ArgumentList @({arg_list})"
+                )
+            };
+            if std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &script,
+                ])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -1845,15 +1970,15 @@ impl Config {
     /// 导出自定义词到 ~/Downloads（没有就放家目录）。返回写入的路径，失败返回空串。
     pub fn custom_words_export() -> String {
         let dir = {
-            let downloads = format!("{}/Downloads", home());
+            let downloads = join_path(&home(), "Downloads");
             if Path::new(&downloads).is_dir() {
                 downloads
             } else {
                 home()
             }
         };
-        let path = format!("{dir}/archtype-custom-words.tsv");
-        let text = read(&format!("{}/custom.tsv", Config::data_dir()));
+        let path = join_path(&dir, "archtype-custom-words.tsv");
+        let text = read(&join_path(&Config::data_dir(), "custom.tsv"));
         let body: Vec<String> = text
             .lines()
             .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
@@ -1872,14 +1997,14 @@ impl Config {
     /// 合并规则同旧版 merge_custom_words：同一个词改用新编码。返回 "新增数/更新数" 或错误文字。
     pub fn custom_words_import() -> String {
         let dir = {
-            let downloads = format!("{}/Downloads", home());
+            let downloads = join_path(&home(), "Downloads");
             if Path::new(&downloads).is_dir() {
                 downloads
             } else {
                 home()
             }
         };
-        let path = format!("{dir}/archtype-custom-words.tsv");
+        let path = join_path(&dir, "archtype-custom-words.tsv");
         let Ok(raw) = fs::read_to_string(&path) else {
             return format!("没找到 {path}");
         };
@@ -1938,14 +2063,14 @@ impl Config {
     /// 不含 fcitx5 D-Bus 与 GNOME 扩展段，那两段在热键接口一起补。
     pub fn diagnostics_export() -> String {
         let dir = {
-            let downloads = format!("{}/Downloads", home());
+            let downloads = join_path(&home(), "Downloads");
             if Path::new(&downloads).is_dir() {
                 downloads
             } else {
                 home()
             }
         };
-        let path = format!("{dir}/archtype-log.txt");
+        let path = join_path(&dir, "archtype-log.txt");
         let text = build_diagnostics();
         if atomic_write(&path, &text) {
             path
@@ -1957,10 +2082,20 @@ impl Config {
     /// 用系统默认程序打开自定义词表；没有就先建一个空的。
     pub fn custom_words_open() -> bool {
         let dir = Config::data_dir();
-        let path = format!("{dir}/custom.tsv");
+        let path = join_path(&dir, "custom.tsv");
         if !Path::new(&path).exists() {
             let _ = fs::create_dir_all(&dir);
             let _ = fs::write(&path, "");
+        }
+        #[cfg(windows)]
+        {
+            if std::process::Command::new("notepad.exe")
+                .arg(&path)
+                .spawn()
+                .is_ok()
+            {
+                return true;
+            }
         }
         open_with_system(&path)
     }
@@ -2000,6 +2135,9 @@ impl Config {
     /// 读取走 D-Bus GetConfig（fcitx://config/global）；fcitx5 没在跑或读不到返回空串。
     /// 只读，不改 fcitx5 的任何设置。
     pub fn shift_conflicts() -> String {
+        if on_macos() || on_windows() {
+            return String::new();
+        }
         let toggle = Config::get("ShiftToggle".to_string());
         let sides: &[&str] = match toggle.as_str() {
             "Left" => &["Shift_L"],
@@ -2028,7 +2166,10 @@ impl Config {
 
     /// 状态文件里记录的已让出 Shift 列表，非空表示开关应为开。空串表示没有让出。
     pub fn shift_free_state() -> String {
-        let state_path = format!("{}/archtype/state.json", state_home());
+        if on_macos() || on_windows() {
+            return String::new();
+        }
+        let state_path = state_path();
         let state: serde_json::Value =
             serde_json::from_str(&read(&state_path)).unwrap_or_else(|_| serde_json::json!({}));
         match state.get("fcitx_shift_freed").and_then(|v| v.as_array()) {
@@ -2041,6 +2182,9 @@ impl Config {
     /// 返回 "ok"（已写入并回读确认）、"memory"（只改了内存，没存进配置文件）或错误文字。
     /// 对应旧版 on_shift_free_toggled（开启分支）。
     pub fn shift_free_on() -> String {
+        if on_macos() || on_windows() {
+            return String::new();
+        }
         let conflicts = shift_conflicts_lines();
         if conflicts.is_empty() {
             return "没有要让出的 Shift".to_string();
@@ -2093,7 +2237,10 @@ impl Config {
     /// 关闭时加回：把状态文件里记下的 Shift 按键加回 fcitx5。返回 "ok" 或错误文字。
     /// 对应旧版 on_shift_free_toggled（关闭分支）。
     pub fn shift_free_off() -> String {
-        let state_path = format!("{}/archtype/state.json", state_home());
+        if on_macos() || on_windows() {
+            return "ok".to_string();
+        }
+        let state_path = state_path();
         let state: serde_json::Value =
             serde_json::from_str(&read(&state_path)).unwrap_or_else(|_| serde_json::json!({}));
         let freed: Vec<(String, String)> = state
@@ -2434,10 +2581,11 @@ impl Config {
         if let Some(parent) = Path::new(&path).parent() {
             let _ = fs::create_dir_all(parent);
         }
-        // 先建同目录临时文件（create_new + 0600，Windows 没有权限位就跳过），再 rename：
-        // 不留「先 0644 再 chmod」的空窗
+        // 先建同目录临时文件（先删可能残留的 .tmp 再 create_new + 0600），再 rename：
+        // 不留「先 0644 再 chmod」的空窗，也不会因上次崩溃遗留 .tmp 永久失败
         use std::io::Write;
         let tmp = format!("{path}.tmp");
+        let _ = fs::remove_file(&tmp);
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -2488,36 +2636,56 @@ impl Config {
 fn build_diagnostics() -> String {
     let mut out: Vec<String> = Vec::new();
     out.push("# ArchType 诊断信息".to_string());
-    out.push(format!(
-        "导出时间：{}",
+    let now = if on_windows() {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("epoch {secs}")
+    } else {
         std::process::Command::new("date")
             .arg("+%Y-%m-%d %H:%M:%S %z")
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default()
-    ));
+    };
+    out.push(format!("导出时间：{now}"));
     out.push("不含你打过的字、自定义词和输入习惯的内容（只有条数和大小）。".to_string());
     out.push(String::new());
 
     out.push("## 版本".to_string());
     out.push(format!("设置界面：{}", Config::version()));
-    let os_release = read("/etc/os-release");
-    let pretty = os_release
-        .lines()
-        .find_map(|line| line.strip_prefix("PRETTY_NAME="))
-        .map(|v| v.trim_matches('"').to_string())
-        .unwrap_or_default();
-    out.push(format!("系统：{pretty}"));
-    out.push(format!("架构：{}", std::env::consts::ARCH));
-    for key in [
-        "XDG_CURRENT_DESKTOP",
-        "XDG_SESSION_TYPE",
-        "LANG",
-        "GTK_IM_MODULE",
-        "QT_IM_MODULE",
-        "XMODIFIERS",
-    ] {
-        out.push(format!("{key}={}", std::env::var(key).unwrap_or_default()));
+    if on_windows() {
+        out.push("系统：Windows".to_string());
+        out.push(format!("架构：{}", std::env::consts::ARCH));
+        out.push(format!(
+            "安装目录：{}",
+            windows_install_dir().unwrap_or_else(|| "未找到".to_string())
+        ));
+        out.push(format!("配置目录：{}", Config::data_dir()));
+    } else if on_macos() {
+        out.push("系统：macOS".to_string());
+        out.push(format!("架构：{}", std::env::consts::ARCH));
+        out.push(format!("配置目录：{}", Config::data_dir()));
+    } else {
+        let os_release = read("/etc/os-release");
+        let pretty = os_release
+            .lines()
+            .find_map(|line| line.strip_prefix("PRETTY_NAME="))
+            .map(|v| v.trim_matches('"').to_string())
+            .unwrap_or_default();
+        out.push(format!("系统：{pretty}"));
+        out.push(format!("架构：{}", std::env::consts::ARCH));
+        for key in [
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_TYPE",
+            "LANG",
+            "GTK_IM_MODULE",
+            "QT_IM_MODULE",
+            "XMODIFIERS",
+        ] {
+            out.push(format!("{key}={}", std::env::var(key).unwrap_or_default()));
+        }
     }
     out.push(String::new());
 
@@ -2545,34 +2713,38 @@ fn build_diagnostics() -> String {
     out.push(String::new());
 
     out.push("## 数据文件".to_string());
+    let mut lex_candidates = vec![join_path(&Config::data_dir(), "lexicon.tsv")];
+    if let Some(install_dir) = windows_install_dir() {
+        lex_candidates.push(join_path(&install_dir, "lexicon.tsv"));
+    }
+    if !on_windows() {
+        lex_candidates.push("/usr/share/archtype/lexicon.tsv".to_string());
+    }
     let lexicon = std::env::var("ARCHTYPE_LEXICON")
         .ok()
         .filter(|p| !p.is_empty())
-        .or_else(|| {
-            [
-                format!("{}/lexicon.tsv", Config::data_dir()),
-                "/usr/share/archtype/lexicon.tsv".to_string(),
-            ]
-            .into_iter()
-            .find(|p| Path::new(p).exists())
-        });
+        .or_else(|| lex_candidates.into_iter().find(|p| Path::new(p).exists()));
     match lexicon {
         Some(path) => out.push(format!("  词库：{}", path)),
         None => out.push("  词库：没找到".to_string()),
     }
-    let custom_count = read(&format!("{}/custom.tsv", Config::data_dir()))
+    let custom_count = read(&join_path(&Config::data_dir(), "custom.tsv"))
         .lines()
         .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
         .count();
     out.push(format!("  自定义词：{custom_count} 条"));
-    let learned = read(&format!("{}/user.tsv", Config::data_dir()))
+    let learned = read(&join_path(&Config::data_dir(), "user.tsv"))
         .lines()
         .count();
     out.push(format!("  自动学到的词：{learned} 条"));
     out.push(String::new());
 
     out.push("## ArchType 日志（最近 400 行）".to_string());
-    let log_path = format!("{}/archtype/archtype.log", state_home());
+    let log_path = if on_windows() {
+        join_path(&join_path(&state_home(), "ArchType"), "archtype.log")
+    } else {
+        format!("{}/archtype/archtype.log", state_home())
+    };
     let mut log_lines: Vec<String> = Vec::new();
     for path in [format!("{log_path}.1"), log_path.clone()] {
         let text = read(&path);
@@ -2586,9 +2758,11 @@ fn build_diagnostics() -> String {
     }
     out.push(String::new());
 
-    out.push("## 未包含".to_string());
-    out.push("fcitx5 的 D-Bus 状态（输入法组、经典界面主题）与 GNOME 扩展状态，".to_string());
-    out.push("以及 fcitx5 的 journalctl 日志，需要 D-Bus 能力，本版本暂不导出。".to_string());
+    if !on_windows() && !on_macos() {
+        out.push("## 未包含".to_string());
+        out.push("fcitx5 的 D-Bus 状态（输入法组、经典界面主题）与 GNOME 扩展状态，".to_string());
+        out.push("以及 fcitx5 的 journalctl 日志，需要 D-Bus 能力，本版本暂不导出。".to_string());
+    }
     out.join("\n") + "\n"
 }
 
@@ -2896,7 +3070,9 @@ fn fetch_and_verify(url: &str, dest: &std::path::Path, size: u64, sha: &str) -> 
 
 /// 列出压缩包成员（tar -tzf）。解包前用它做安全检查。
 fn tar_members(archive: &str) -> Result<Vec<String>, String> {
-    let output = std::process::Command::new("tar")
+    let mut cmd = std::process::Command::new("tar");
+    archtype_net::hide_console(&mut cmd);
+    let output = cmd
         .args(["-tzf", archive])
         .output()
         .map_err(|e| format!("跑不了 tar：{e}"))?;
@@ -2949,7 +3125,9 @@ fn install_llama() -> Result<(), String> {
         name == folder || name.starts_with(&format!("{folder}/"))
     })?;
     // 剥掉顶层 `llama-<build>/`，让 llama-server 和动态库直接落在 `<data_dir>/llama/`，与核心一致
-    let status = std::process::Command::new("tar")
+    let mut cmd = std::process::Command::new("tar");
+    archtype_net::hide_console(&mut cmd);
+    let status = cmd
         .arg("-xzf")
         .arg(&archive)
         .arg("--strip-components=1")
@@ -2983,8 +3161,19 @@ fn set_local_state(state: &str) {
     }
 }
 
-/// 后台线程里做的事：先模型，后运行程序；每步都校验。
+/// 后台线程里做的事：先确认运行程序可获取（免得白下 1.1 GB 模型），再下模型与运行程序；每步都校验。
 fn local_download_work() -> Result<(), String> {
+    if !has_llama_server() && current_llama_asset().is_none() {
+        return Err(if Path::new("/etc/NIXOS").exists() {
+            "NixOS 请在系统配置中安装 pkgs.llama-cpp，不下载官方二进制".to_string()
+        } else {
+            format!(
+                "当前平台（{}-{}）暂无内置 llama-server 下载包，请先自行安装 llama.cpp 并加入 PATH",
+                env::consts::OS,
+                env::consts::ARCH
+            )
+        });
+    }
     if !local_model_path().is_file() {
         fetch_and_verify(
             LOCAL_MODEL_URL,
@@ -3172,14 +3361,24 @@ fn load_lexicon() -> Option<std::sync::Arc<String>> {
     {
         return Some(data.clone());
     }
-    let candidates = [
-        std::env::var("ARCHTYPE_LEXICON")
-            .ok()
-            .filter(|p| !p.is_empty()),
-        Some(format!("{}/lexicon.tsv", Config::data_dir())),
-        Some("/usr/share/archtype/lexicon.tsv".to_string()),
-    ];
-    for path in candidates.iter().flatten() {
+    let configured = Config::get("Lexicon".to_string());
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(env_lex) = std::env::var("ARCHTYPE_LEXICON")
+        && !env_lex.is_empty()
+    {
+        candidates.push(env_lex);
+    }
+    if !configured.trim().is_empty() {
+        candidates.push(configured.trim().to_string());
+    }
+    candidates.push(join_path(&Config::data_dir(), "lexicon.tsv"));
+    if let Some(install_dir) = windows_install_dir() {
+        candidates.push(join_path(&install_dir, "lexicon.tsv"));
+    }
+    if !on_windows() {
+        candidates.push("/usr/share/archtype/lexicon.tsv".to_string());
+    }
+    for path in &candidates {
         if let Ok(text) = fs::read_to_string(path) {
             let data = std::sync::Arc::new(text);
             if let Ok(mut cache) = LEXICON_DATA.lock() {

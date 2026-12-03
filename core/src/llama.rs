@@ -36,9 +36,15 @@ pub struct LocalConfig {
     pub idle_secs: u64,
 }
 
-/// 把开头的 `~/` 换成家目录（设置里常这么写）。
+/// 把开头的 `~/` 或 `~\` 换成家目录（设置里常这么写）。
 pub fn expand_home(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+    let rest = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\"));
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    } else {
+        std::env::var_os("HOME")
+    };
+    match (rest, home) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => PathBuf::from(path),
     }
@@ -52,12 +58,17 @@ impl LocalConfig {
     /// 找 llama-server：写了路径就用路径；只写名字就在 PATH 里找，再看设置界面下载的那份
     /// （[`downloaded_server`]）。找不到返回 None。
     pub fn server_path(&self) -> Option<PathBuf> {
-        let name = if self.server.trim().is_empty() {
+        let default_name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
             "llama-server"
+        };
+        let name = if self.server.trim().is_empty() {
+            default_name
         } else {
             self.server.trim()
         };
-        if name.contains('/') {
+        if name.contains('/') || name.contains('\\') {
             let path = PathBuf::from(name);
             return is_executable(&path).then_some(path);
         }
@@ -436,8 +447,116 @@ fn spawn_server(command: Command) -> std::io::Result<Child> {
     pdeathsig::spawn(command)
 }
 
+/// Windows：隐藏控制台黑框（`CREATE_NO_WINDOW`），并把子进程挂到 `KILL_ON_JOB_CLOSE` Job Object，
+/// 父进程意外退出时内核自动清理 `llama-server.exe`，避免留下 1 GB 孤儿进程。
+#[cfg(windows)]
+fn spawn_server(mut command: Command) -> std::io::Result<Child> {
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+
+    command.creation_flags(0x0800_0000);
+    let child = command.spawn()?;
+    win_job::attach(child.as_raw_handle());
+    Ok(child)
+}
+
+#[cfg(windows)]
+mod win_job {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_op: u64,
+        write_op: u64,
+        other_op: u64,
+        read_bytes: u64,
+        write_bytes: u64,
+        other_bytes: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimitInfo {
+        per_process_user_time: i64,
+        per_job_user_time: i64,
+        limit_flags: u32,
+        min_working_set: usize,
+        max_working_set: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimitInfo {
+        basic: BasicLimitInfo,
+        io: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory: usize,
+        peak_job_memory: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            job: *mut c_void,
+            class: u32,
+            info: *const c_void,
+            len: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    struct JobHandle(*mut c_void);
+    unsafe impl Send for JobHandle {}
+    unsafe impl Sync for JobHandle {}
+
+    fn job() -> Option<*mut c_void> {
+        static JOB: OnceLock<Option<JobHandle>> = OnceLock::new();
+        JOB.get_or_init(|| unsafe {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if h.is_null() {
+                return None;
+            }
+            let mut info = ExtendedLimitInfo::default();
+            info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                h,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                (&info as *const ExtendedLimitInfo).cast(),
+                std::mem::size_of::<ExtendedLimitInfo>() as u32,
+            );
+            if ok == 0 {
+                CloseHandle(h);
+                return None;
+            }
+            Some(JobHandle(h))
+        })
+        .as_ref()
+        .map(|j| j.0)
+    }
+
+    pub fn attach(process: *mut c_void) {
+        if let Some(h) = job() {
+            unsafe {
+                let _ = AssignProcessToJobObject(h, process);
+            }
+        }
+    }
+}
+
 /// macOS 没有 `PR_SET_PDEATHSIG` 这样的机制，照原样起。
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn spawn_server(mut command: Command) -> std::io::Result<Child> {
     command.spawn()
 }

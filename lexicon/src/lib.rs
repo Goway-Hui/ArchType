@@ -182,7 +182,9 @@ pub fn auto_update(env: &impl Env) -> Result<bool, String> {
 
 /// 列出 tar 成员（解包前校验用）。
 fn tar_members(tarball: &str) -> Result<Vec<String>, String> {
-    let output = Command::new("tar")
+    let mut cmd = Command::new("tar");
+    archtype_net::hide_console(&mut cmd);
+    let output = cmd
         .args(["-tzf", tarball])
         .output()
         .map_err(|error| format!("跑不了 tar：{error}"))?;
@@ -219,7 +221,9 @@ pub fn install_pack_with_min(
             return Err(format!("词库包里有不安全的文件 {name}，不安装"));
         }
     }
-    let status = Command::new("tar")
+    let mut cmd = Command::new("tar");
+    archtype_net::hide_console(&mut cmd);
+    let status = cmd
         .args(["-xzf", tarball, "-C", &staging])
         .status()
         .map_err(|error| format!("跑不了 tar：{error}"))?;

@@ -828,11 +828,15 @@ jobs:
       - name: 构建设置界面（Windows）
         shell: pwsh
         run: |
+          cargo clippy --manifest-path settings-nsh/Cargo.toml --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "settings-nsh Windows clippy 失败" }
+          cargo test --manifest-path settings-nsh/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "settings-nsh Windows test 失败" }
           $nshDir = Join-Path $env:LOCALAPPDATA "nsh"
           $nsh = (Get-ChildItem $nshDir -Recurse -Filter nsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           Push-Location settings-nsh
-          & $nsh package --target windows --app-version $version -o .nsh/out
+          & $nsh package --target windows --app-version $version --icon ../icons/windows/archtype.png -o .nsh/out
           if ($LASTEXITCODE -ne 0) { throw "nsh package 失败" }
           Get-ChildItem .nsh/out -Recurse | Select-Object FullName, Length | Format-Table -AutoSize
           Pop-Location
@@ -870,7 +874,7 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList @("/i", "`"$($msi.FullName)`"", "/qn", "/norestart", "/l*v", "`"$log`"") -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "msiexec 安装失败：$($p.ExitCode)" }
           if ((Get-ProfileValue) -ne 1) { Get-Content $log -Tail 40; throw "安装后当前用户的输入法条目没写进去" }
-          foreach ($f in @("archtype_tsf.dll", "archtype_tsf32.dll", "archtype.exe", "lexicon.tsv", "words.lm", "s2t.tsv", "wubi86.tsv", "nnlm.bin")) {
+          foreach ($f in @("archtype_tsf.dll", "archtype_tsf32.dll", "archtype.exe", "archtype.ico", "lexicon.tsv", "words.lm", "s2t.tsv", "wubi86.tsv", "nnlm.bin")) {
             if (-not (Test-Path "C:\Program Files\ArchType\$f")) { throw "$f 没装进去" }
           }
           $installedSettings = "C:\Program Files\ArchType\ArchType 设置.exe"
@@ -885,8 +889,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "COM 注册没写进去" }
           reg query "HKCR\CLSID\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\Implemented Categories\{34745C63-B2F0-4784-8B67-5E12C8701A31}"
           if ($LASTEXITCODE -ne 0) { throw "64 位 Implemented Categories 没写进去" }
-          reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\LanguageProfile\0x00000804\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}"
-          if ($LASTEXITCODE -ne 0) { throw "CTF TIP 0804 Profile 没写进去" }
+          reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\LanguageProfile\0x00000804\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}" /v IconFile
+          if ($LASTEXITCODE -ne 0) { throw "CTF TIP 0804 Profile 缺少 IconFile" }
           reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\LanguageProfile\0x00000404\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}"
           if ($LASTEXITCODE -ne 0) { throw "CTF TIP 0404 繁中 Profile 没写进去" }
           $activeSetup = 'HKLM\SOFTWARE\Microsoft\Active Setup\Installed Components\ArchTypeInputMethod'

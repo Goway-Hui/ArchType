@@ -779,7 +779,13 @@ fn run_job(
             inner.job.child = None;
         }
     };
-    let spawned = Command::new("curl")
+    let mut cmd = Command::new("curl");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let spawned = cmd
         .args([
             "-sS",
             "-N",

@@ -105,6 +105,20 @@ export const emojiKeyItems = [
   { value: "", title: "不用快捷键" },
 ];
 
+export const windowsEmojiKeyItems = [
+  { value: "Control+period", title: "Ctrl + ." },
+  { value: "Control+semicolon", title: "Ctrl + ;" },
+  { value: "Control+Shift+E", title: "Ctrl + Shift + E" },
+  { value: "", title: "不用快捷键" },
+];
+
+export const macEmojiKeyItems = [
+  { value: "Control+period", title: "Control + ." },
+  { value: "Control+semicolon", title: "Control + ;" },
+  { value: "Control+Shift+E", title: "Control + Shift + E" },
+  { value: "", title: "不用快捷键" },
+];
+
 export const fuzzyGroups: { key: string; label: string; default: boolean }[] = [
   { key: "FuzzyZh", label: "z = zh", default: true },
   { key: "FuzzyCh", label: "c = ch", default: true },

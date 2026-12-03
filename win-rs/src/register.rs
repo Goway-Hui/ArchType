@@ -107,6 +107,12 @@ fn register_view(
         access,
     ))?;
     if with_profiles {
+        let ico = std::path::Path::new(install).join("archtype.ico");
+        let icon_file = if ico.is_file() {
+            ico.to_string_lossy().to_string()
+        } else {
+            dll.to_string()
+        };
         for lcid in CHINESE_LCIDS {
             let lp = language_profile_key(&tip, lcid, &profile);
             check(set_sz_with(
@@ -114,6 +120,20 @@ fn register_view(
                 &lp,
                 "Description",
                 "ArchType 拼音",
+                access,
+            ))?;
+            check(set_sz_with(
+                HKEY_LOCAL_MACHINE,
+                &lp,
+                "IconFile",
+                &icon_file,
+                access,
+            ))?;
+            check(set_dword_with(
+                HKEY_LOCAL_MACHINE,
+                &lp,
+                "IconIndex",
+                0,
                 access,
             ))?;
             check(set_dword_with(HKEY_LOCAL_MACHINE, &lp, "Enable", 1, access))?;

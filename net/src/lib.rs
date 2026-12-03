@@ -6,13 +6,25 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::process::Command;
 
+/// 隐藏 Windows 控制台黑框（`CREATE_NO_WINDOW`）。
+pub fn hide_console(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 /// 下载到 path（先写 .part）。失败返回原因。
 pub fn download(url: &str, path: &str) -> Result<(), String> {
     let part = format!("{path}.part");
     if let Some(parent) = std::path::Path::new(path).parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let status = Command::new("curl")
+    let mut cmd = Command::new("curl");
+    hide_console(&mut cmd);
+    let status = cmd
         .args([
             "-sSL",
             "--fail",
@@ -35,7 +47,9 @@ pub fn download(url: &str, path: &str) -> Result<(), String> {
 
 /// 取 URL 的文本内容。
 pub fn fetch(url: &str) -> Result<String, String> {
-    let output = Command::new("curl")
+    let mut cmd = Command::new("curl");
+    hide_console(&mut cmd);
+    let output = cmd
         .args([
             "-sSL",
             "--fail",
@@ -58,7 +72,9 @@ const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 /// 最新发布版的版本号（不带 v），只用网页：`releases/latest` 会跳到 `/releases/tag/vX.Y.Z`。
 /// 不查 GitHub 接口，接口限流（403/429）也不影响检查更新。
 pub fn latest_release_tag() -> Option<String> {
-    let output = Command::new("curl")
+    let mut cmd = Command::new("curl");
+    hide_console(&mut cmd);
+    let output = cmd
         .args([
             "-sS",
             "-L",
