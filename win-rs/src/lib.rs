@@ -11,6 +11,7 @@ mod lang_bar;
 pub mod paths;
 pub mod register;
 mod text_service;
+pub mod win_util;
 
 pub use register::{disable_profile, enable_profile, register, unregister};
 pub use text_service::Factory;
@@ -125,7 +126,7 @@ pub extern "system" fn DllRegisterServer() -> HRESULT {
     catch_unwind(|| match register::register() {
         Ok(()) => S_OK,
         Err(error) => {
-            eprintln!("ArchType: {error}");
+            win_util::log(&format!("DllRegisterServer 失败：{error}"));
             E_FAIL
         }
     })
@@ -137,7 +138,7 @@ pub extern "system" fn DllUnregisterServer() -> HRESULT {
     catch_unwind(|| match register::unregister() {
         Ok(()) => S_OK,
         Err(error) => {
-            eprintln!("ArchType: {error}");
+            win_util::log(&format!("DllRegisterServer 失败：{error}"));
             E_FAIL
         }
     })

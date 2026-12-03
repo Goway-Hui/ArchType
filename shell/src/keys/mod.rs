@@ -230,6 +230,9 @@ impl Shortcut {
             parts.push("Control".into());
         }
         if self.modifiers.contains(Modifiers::ALT) {
+            #[cfg(target_os = "windows")]
+            parts.push("Alt".into());
+            #[cfg(not(target_os = "windows"))]
             parts.push("Option".into());
         }
         if self.modifiers.contains(Modifiers::SHIFT) {

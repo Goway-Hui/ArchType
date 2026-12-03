@@ -212,6 +212,12 @@ impl Input {
         frame
     }
 
+    pub fn toggle_emoji_panel(&mut self) -> Frame {
+        let frame = self.session.toggle_emoji_panel();
+        self.after_frame(&frame);
+        frame
+    }
+
     /// 上屏以后：攒够次数存用户词库和输入习惯（忘了学过的东西时马上存）。
     fn after_frame(&mut self, frame: &Frame) {
         if frame.commit.is_none() && !frame.learned && !frame.forgot {

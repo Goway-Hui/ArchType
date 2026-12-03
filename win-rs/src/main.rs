@@ -17,7 +17,12 @@ fn main() {
         "--selftest" => std::process::exit(if selftest() { 0 } else { 1 }),
         "--check-update" => {
             let current = env!("CARGO_PKG_VERSION");
-            match archtype_shell::update::latest_version() {
+            let cfg = Config::load(
+                &archtype_tsf::paths::layout()
+                    .config_path()
+                    .to_string_lossy(),
+            );
+            match archtype_shell::update::latest_version_for(cfg.beta_updates) {
                 Some(latest) if archtype_shell::update::is_newer(&latest, current) => {
                     println!("有新版本 {latest}（当前 {current}）")
                 }
@@ -32,15 +37,12 @@ fn main() {
         "--settings" => std::process::exit(open_settings(std::env::args().nth(2).as_deref())),
         "--mode" => {
             let mode = std::env::args().nth(2).unwrap_or_else(|| "toggle".into());
-            let path = archtype_tsf::paths::support_dir().join("mode-request");
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            std::process::exit(if std::fs::write(&path, mode).is_ok() {
-                0
-            } else {
-                1
-            });
+            let Some(code) = archtype_tsf::win_util::parse_mode_code(&mode) else {
+                eprintln!("未知模式：{mode}（支持 zh|en|translate|toggle）");
+                std::process::exit(1);
+            };
+            let ok = archtype_tsf::win_util::post_mode_switch(code);
+            std::process::exit(if ok { 0 } else { 1 });
         }
         "--install-lexicon" | "--use-lexicon" => {
             let layout = archtype_tsf::paths::layout();
@@ -84,10 +86,15 @@ fn finish(result: Result<(), String>) {
     }
 }
 
-/// 下载并安装新版 MSI（需要管理员）。
+/// 下载并安装新版 MSI（自动通过 UAC `runas` 提权运行 `msiexec`）。
 fn install_update() -> i32 {
     let current = env!("CARGO_PKG_VERSION");
-    let Some(latest) = archtype_shell::update::latest_version() else {
+    let cfg = Config::load(
+        &archtype_tsf::paths::layout()
+            .config_path()
+            .to_string_lossy(),
+    );
+    let Some(latest) = archtype_shell::update::latest_version_for(cfg.beta_updates) else {
         eprintln!("检查更新失败");
         return 1;
     };
@@ -106,27 +113,59 @@ fn install_update() -> i32 {
         }
     };
     println!("下载完成：{}", msi.display());
-    match std::process::Command::new("msiexec")
-        .args(["/i", &msi.to_string_lossy(), "/qb", "/norestart"])
-        .status()
-    {
-        Ok(status) if status.code() == Some(0) => {
+    match run_msiexec_elevated(&msi) {
+        Ok(0) => {
             println!("已安装 {latest}");
             0
         }
         // 3010 = ERROR_SUCCESS_REBOOT_REQUIRED：TSF DLL 正被宿主占用，已排队待重启/注销替换
-        Ok(status) if status.code() == Some(3010) => {
+        Ok(3010) => {
             println!("已安装 {latest}（需要注销或重启电脑后生效）");
             0
         }
-        Ok(status) => {
-            eprintln!("msiexec 失败：{status}");
+        Ok(code) => {
+            eprintln!("msiexec 失败：退出码 {code}");
             1
         }
         Err(error) => {
-            eprintln!("跑不了 msiexec：{error}");
+            eprintln!("启动提权安装失败：{error}");
             1
         }
+    }
+}
+
+fn run_msiexec_elevated(msi: &std::path::Path) -> Result<u32, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = "msiexec.exe\0".encode_utf16().collect();
+    let params_str = format!("/i \"{}\" /qb /norestart\0", msi.to_string_lossy());
+    let params: Vec<u16> = params_str.encode_utf16().collect();
+
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut info).map_err(|e| format!("UAC 提权被取消或失败：{e}"))?;
+        let proc = info.hProcess;
+        if proc.is_invalid() {
+            return Err("未获得安装进程句柄".into());
+        }
+        let _ = WaitForSingleObject(proc, INFINITE);
+        let mut code = 0u32;
+        let _ = GetExitCodeProcess(proc, &mut code);
+        let _ = CloseHandle(proc);
+        Ok(code)
     }
 }
 

@@ -69,6 +69,30 @@ pub fn fetch(url: &str) -> Result<String, String> {
 
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
+/// 最新发布版的版本号（不带 v）；`include_beta` 为 true 时也看预发布版本（经 releases.atom，不走 API 限流）。
+pub fn latest_release_tag_with_beta(include_beta: bool) -> Option<String> {
+    if include_beta {
+        if let Ok(atom) = fetch("https://github.com/Goway-Hui/ArchType/releases.atom") {
+            if let Some(tag) = parse_first_atom_tag(&atom) {
+                return Some(tag);
+            }
+        }
+    }
+    latest_release_tag()
+}
+
+fn parse_first_atom_tag(atom: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let idx = atom.find(marker)?;
+    let rest = &atom[idx + marker.len()..];
+    let end = rest.find(['"', '\'', '<', ' ', '\n', '\r'])?;
+    let tag = rest[..end].trim().trim_start_matches('v');
+    if tag.is_empty() || !tag.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(tag.to_string())
+}
+
 /// 最新发布版的版本号（不带 v），只用网页：`releases/latest` 会跳到 `/releases/tag/vX.Y.Z`。
 /// 不查 GitHub 接口，接口限流（403/429）也不影响检查更新。
 pub fn latest_release_tag() -> Option<String> {

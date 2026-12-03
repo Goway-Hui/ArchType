@@ -3,11 +3,18 @@
 //! 检查版本走网页（releases/latest 会跳到最新 tag 页，不算 GitHub 接口次数），
 //! 和 Linux 的 `archtype-config`、设置界面一样。
 
-use archtype_net::{download, expected_digest, fetch, latest_release_tag, sha256};
+use archtype_net::{
+    download, expected_digest, fetch, latest_release_tag, latest_release_tag_with_beta, sha256,
+};
 
 /// 新版本的 tag（不带 v），比如 `0.8.1`。
 pub fn latest_version() -> Option<String> {
     latest_release_tag()
+}
+
+/// 按设置里的 `BetaUpdates` 检查最新版本（true 时包含预发布版）。
+pub fn latest_version_for(beta: bool) -> Option<String> {
+    latest_release_tag_with_beta(beta)
 }
 
 /// `latest` 比 `current` 新吗。两边都可以带 v。不是版本号（dev、空）时不算新。

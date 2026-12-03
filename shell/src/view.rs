@@ -18,10 +18,20 @@ pub fn page_from_frame(frame: &Frame, shown: &[Candidate], config: &Config) -> P
     };
     let labels = !(matches!(frame.panel, Panel::Association) && frame.cand_cursor.is_none());
     let (aux_top, aux_bottom) = match &frame.translate {
-        Some(view) => (
-            Some(view.title.clone()),
-            (!view.status.is_empty()).then(|| view.status.clone()),
-        ),
+        Some(view) => {
+            let top = if view.source.is_empty() {
+                view.title.clone()
+            } else {
+                format!("{}{}", view.title, view.source)
+            };
+            let bottom = match (view.text.is_empty(), view.status.is_empty()) {
+                (false, false) => Some(format!("{}  ·  {}", view.text, view.status)),
+                (false, true) => Some(view.text.clone()),
+                (true, false) => Some(view.status.clone()),
+                (true, true) => None,
+            };
+            (Some(top), bottom)
+        }
         None => ((!frame.aux.is_empty()).then(|| frame.aux.clone()), None),
     };
 
@@ -149,6 +159,18 @@ mod tests {
         let page = page_from_frame(&frame, &[], &Config::default());
         assert!(page.aux_bottom.is_none());
         assert!(!page.is_empty());
+
+        // 互译有原文与译文时，顶部拼出原文、底部给出译文与提示
+        frame.translate = Some(archtype_core::session::TranslateView {
+            title: "中→英 互译：".to_string(),
+            source: "你好".to_string(),
+            text: "Hello".to_string(),
+            status: "回车上屏".to_string(),
+            done: true,
+        });
+        let page = page_from_frame(&frame, &[], &Config::default());
+        assert_eq!(page.aux_top.as_deref(), Some("中→英 互译：你好"));
+        assert_eq!(page.aux_bottom.as_deref(), Some("Hello  ·  回车上屏"));
     }
 
     #[test]
