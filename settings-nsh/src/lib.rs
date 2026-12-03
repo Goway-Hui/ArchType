@@ -100,7 +100,7 @@ fn windows_install_dir() -> Option<String> {
         HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_SZ, RegCloseKey, RegOpenKeyExW,
         RegQueryValueExW,
     };
-    use windows::core::{PCWSTR, w};
+    use windows::core::w;
 
     let from_reg = unsafe {
         let mut hkey = windows::Win32::System::Registry::HKEY::default();
@@ -788,6 +788,7 @@ fn update_download(url: &str, path: &str, total_hint: u64) -> Result<(), String>
 }
 
 /// 发布页上这个地址是不是真的有文件：跟随跳转发一次 HEAD，网络不通或 404 都算没有。
+#[cfg(not(windows))]
 fn url_ok(url: &str) -> bool {
     if url.is_empty() {
         return false;
@@ -1950,7 +1951,7 @@ impl Config {
             {
                 std::process::exit(0);
             }
-            return false;
+            false
         }
         #[cfg(not(windows))]
         {
