@@ -14,10 +14,45 @@ pub use register::{disable_profile, enable_profile, register, unregister};
 pub use text_service::Factory;
 
 use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicIsize, Ordering};
 
-use windows::core::{Interface, GUID, HRESULT};
-use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, E_INVALIDARG, S_FALSE, S_OK};
+use windows::core::{Interface, GUID, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{
+    BOOL, CLASS_E_CLASSNOTAVAILABLE, E_FAIL, E_INVALIDARG, HINSTANCE, HMODULE, S_FALSE, S_OK,
+};
 use windows::Win32::System::Com::IClassFactory;
+use windows::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleHandleW};
+
+const DLL_PROCESS_ATTACH: u32 = 1;
+
+static DLL_HINSTANCE: AtomicIsize = AtomicIsize::new(0);
+
+/// 供窗口类注册等调用获取 `archtype_tsf.dll` 自身的 `HINSTANCE`（而非宿主 `.exe` 的句柄）。
+pub(crate) fn dll_hinstance() -> HINSTANCE {
+    let raw = DLL_HINSTANCE.load(Ordering::Relaxed);
+    if raw != 0 {
+        return HINSTANCE(raw as *mut c_void);
+    }
+    unsafe {
+        GetModuleHandleW(PCWSTR::null())
+            .map(|m| HINSTANCE(m.0))
+            .unwrap_or_default()
+    }
+}
+
+/// DLL 入口：只记录自身 `HINSTANCE` 并禁用线程 attach 通知，绝不在 loader lock 下做重操作。
+///
+/// # Safety
+/// 由 Windows 加载器按 `DllMain` 约定调用，`hinst` 为当前模块有效句柄。
+#[no_mangle]
+pub unsafe extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *mut c_void) -> BOOL {
+    if reason == DLL_PROCESS_ATTACH {
+        DLL_HINSTANCE.store(hinst.0 as isize, Ordering::Relaxed);
+        let _ = unsafe { DisableThreadLibraryCalls(hinst) };
+    }
+    BOOL::from(true)
+}
 
 /// 文本服务的 CLSID（固定值，注册表、README、卸载脚本都用它）。
 pub const CLSID_TEXTSERVICE: GUID = GUID::from_u128(0x6f2d3c1a_7b4e_4c2d_9e31_2a5b8f0c7d11);
@@ -38,14 +73,17 @@ pub unsafe extern "system" fn DllGetClassObject(
     riid: *const GUID,
     ppv: *mut *mut c_void,
 ) -> HRESULT {
-    if rclsid.is_null() || riid.is_null() || ppv.is_null() {
-        return E_INVALIDARG;
-    }
-    if unsafe { *rclsid } != CLSID_TEXTSERVICE {
-        return CLASS_E_CLASSNOTAVAILABLE;
-    }
-    let factory: IClassFactory = Factory.into();
-    unsafe { factory.query(riid, ppv) }
+    catch_unwind(AssertUnwindSafe(|| {
+        if rclsid.is_null() || riid.is_null() || ppv.is_null() {
+            return E_INVALIDARG;
+        }
+        if unsafe { *rclsid } != CLSID_TEXTSERVICE {
+            return CLASS_E_CLASSNOTAVAILABLE;
+        }
+        let factory: IClassFactory = Factory.into();
+        unsafe { factory.query(riid, ppv) }
+    }))
+    .unwrap_or(E_FAIL)
 }
 
 #[no_mangle]
@@ -56,22 +94,24 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 
 #[no_mangle]
 pub extern "system" fn DllRegisterServer() -> HRESULT {
-    match register::register() {
+    catch_unwind(|| match register::register() {
         Ok(()) => S_OK,
         Err(error) => {
             eprintln!("ArchType: {error}");
-            HRESULT(0x80004005u32 as i32)
+            E_FAIL
         }
-    }
+    })
+    .unwrap_or(E_FAIL)
 }
 
 #[no_mangle]
 pub extern "system" fn DllUnregisterServer() -> HRESULT {
-    match register::unregister() {
+    catch_unwind(|| match register::unregister() {
         Ok(()) => S_OK,
         Err(error) => {
             eprintln!("ArchType: {error}");
-            HRESULT(0x80004005u32 as i32)
+            E_FAIL
         }
-    }
+    })
+    .unwrap_or(E_FAIL)
 }

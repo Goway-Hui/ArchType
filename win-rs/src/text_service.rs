@@ -728,12 +728,18 @@ fn apply_frame(
     } else {
         EditKind::Cancel
     };
+    let mode_toast = frame.mode_changed.then(|| match frame.mode {
+        archtype_core::session::Mode::Chinese => "中".to_string(),
+        archtype_core::session::Mode::English => "英".to_string(),
+        archtype_core::session::Mode::Translate => "译".to_string(),
+    });
     let session: ITfEditSession = FrameEditSession {
         context: context.clone(),
         state,
         key,
         kind,
         page,
+        mode_toast,
         tid,
     }
     .into();
@@ -750,6 +756,7 @@ struct FrameEditSession {
     key: isize,
     kind: EditKind,
     page: Option<Page>,
+    mode_toast: Option<String>,
     tid: u32,
 }
 
@@ -853,32 +860,73 @@ impl ITfEditSession_Impl for FrameEditSession_Impl {
         }
         match &this.page {
             Some(page) => {
-                if let Ok(caret) = caret_rect(&this.context, ec) {
-                    this.state.last_caret.set(caret);
-                    let state = Rc::clone(&this.state);
-                    let context = this.context.clone();
-                    let tid = this.tid;
-                    let key = this.key;
-                    let on_click: Box<dyn Fn(usize)> = Box::new(move |index| {
-                        click_candidate(&state, &context, tid, key, index);
+                let caret = caret_rect_with_fallback(&this.context, ec, &this.state);
+                this.state.last_caret.set(caret);
+                let state = Rc::clone(&this.state);
+                let context = this.context.clone();
+                let tid = this.tid;
+                let key = this.key;
+                let on_action: Box<dyn Fn(crate::candidate_window::CandidateAction)> =
+                    Box::new(move |action| {
+                        handle_candidate_action(&state, &context, tid, key, action);
                     });
-                    crate::candidate_window::show(page, caret, on_click);
-                }
+                crate::candidate_window::show(page, caret, on_action);
             }
             None => crate::candidate_window::hide(),
+        }
+        if let Some(toast) = &this.mode_toast {
+            let caret = caret_rect_with_fallback(&this.context, ec, &this.state);
+            this.state.last_caret.set(caret);
+            crate::candidate_window::show_mode_toast(toast, caret);
         }
         Ok(())
     }
 }
 
-/// 点候选：选词后重新应用一帧（上屏或更新候选）。
-fn click_candidate(state: &Rc<State>, context: &ITfContext, tid: u32, key: isize, index: usize) {
+/// 候选框鼠标操作（点击候选、上一页、下一页）：重新应用一帧。
+fn handle_candidate_action(
+    state: &Rc<State>,
+    context: &ITfContext,
+    tid: u32,
+    key: isize,
+    action: crate::candidate_window::CandidateAction,
+) {
     let (frame, page) = {
         let mut input = state.input.borrow_mut();
         let Some(input) = input.as_mut() else {
             return;
         };
-        let frame = input.select(index);
+        let frame = match action {
+            crate::candidate_window::CandidateAction::Click(index) => input.select(index),
+            crate::candidate_window::CandidateAction::PrevPage => {
+                let k = archtype_shell::input::make_key(
+                    archtype_core::session::keysym::PAGE_UP,
+                    0,
+                    false,
+                    None,
+                    None,
+                    0,
+                    0,
+                    false,
+                    archtype_core::now_ms(),
+                );
+                input.key(&k)
+            }
+            crate::candidate_window::CandidateAction::NextPage => {
+                let k = archtype_shell::input::make_key(
+                    archtype_core::session::keysym::PAGE_DOWN,
+                    0,
+                    false,
+                    None,
+                    None,
+                    0,
+                    0,
+                    false,
+                    archtype_core::now_ms(),
+                );
+                input.key(&k)
+            }
+        };
         let config = input.config().clone();
         let page = page_from_frame(&frame, input.shown(), &config);
         (frame, page)
@@ -890,19 +938,98 @@ fn click_candidate(state: &Rc<State>, context: &ITfContext, tid: u32, key: isize
     apply_frame(context, tid, Rc::clone(state), key, &frame, page);
 }
 
+fn rect_non_empty(r: &windows::Win32::Foundation::RECT) -> bool {
+    r.left != 0 || r.top != 0 || r.right != 0 || r.bottom != 0
+}
+
 /// 光标在屏幕上的矩形（物理像素），候选窗口按它定位。
+/// 依次尝试：1) TSF `GetTextExt`；2) `GetScreenExt`；3) Win32 `GetGUIThreadInfo` 脱字符；
+/// 4) 上一次有效光标位置；5) 鼠标当前位置。确保在 Chromium/Electron/VS Code/终端里不消失也不跳到 (0,0)。
+fn caret_rect_with_fallback(
+    context: &ITfContext,
+    ec: u32,
+    state: &State,
+) -> windows::Win32::Foundation::RECT {
+    if let Ok(r) = caret_rect(context, ec) {
+        if rect_non_empty(&r) {
+            return r;
+        }
+    }
+    if let Ok(view) = unsafe { context.GetActiveView() } {
+        if let Ok(screen) = unsafe { view.GetScreenExt() } {
+            if rect_non_empty(&screen) {
+                return windows::Win32::Foundation::RECT {
+                    left: screen.left + 12,
+                    top: screen.bottom.saturating_sub(28),
+                    right: screen.left + 14,
+                    bottom: screen.bottom.saturating_sub(8),
+                };
+            }
+        }
+    }
+    fallback_caret_rect(state)
+}
+
+fn fallback_caret_rect(state: &State) -> windows::Win32::Foundation::RECT {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetGUIThreadInfo, GUITHREADINFO};
+    unsafe {
+        let mut gui = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(0, &mut gui).is_ok()
+            && !gui.hwndCaret.is_invalid()
+            && rect_non_empty(&gui.rcCaret)
+        {
+            let mut tl = POINT {
+                x: gui.rcCaret.left,
+                y: gui.rcCaret.top,
+            };
+            let mut br = POINT {
+                x: gui.rcCaret.right,
+                y: gui.rcCaret.bottom,
+            };
+            if ClientToScreen(gui.hwndCaret, &mut tl).as_bool()
+                && ClientToScreen(gui.hwndCaret, &mut br).as_bool()
+            {
+                return RECT {
+                    left: tl.x,
+                    top: tl.y,
+                    right: br.x,
+                    bottom: br.y,
+                };
+            }
+        }
+    }
+    let last = state.last_caret.get();
+    if rect_non_empty(&last) {
+        return last;
+    }
+    let mut pt = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut pt) };
+    RECT {
+        left: pt.x,
+        top: pt.y,
+        right: pt.x + 2,
+        bottom: pt.y + 20,
+    }
+}
+
+/// 光标在屏幕上的矩形（物理像素），候选窗口按它定位（调用后及时释放 `ManuallyDrop` COM 引用）。
 fn caret_rect(context: &ITfContext, ec: u32) -> Result<windows::Win32::Foundation::RECT> {
     unsafe {
         let mut selection: [TF_SELECTION; 1] = std::mem::zeroed();
         let mut fetched = 0u32;
         context.GetSelection(ec, 0, &mut selection, &mut fetched)?;
-        let range = selection[0].range.as_ref().ok_or_else(|| {
+        let range = std::mem::ManuallyDrop::take(&mut selection[0].range).ok_or_else(|| {
             windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)
         })?;
         let view = context.GetActiveView()?;
         let mut rect = windows::Win32::Foundation::RECT::default();
         let mut clipped = windows::Win32::Foundation::BOOL::default();
-        view.GetTextExt(ec, range, &mut rect, &mut clipped)?;
+        view.GetTextExt(ec, &range, &mut rect, &mut clipped)?;
         Ok(rect)
     }
 }
@@ -1175,7 +1302,7 @@ fn cancel_voice_hint(state: &State) {
 
 fn show_hint(state: &State, text: &str) {
     let page = archtype_shell::view::voice_hint_page(text, runtime().config().candidate_font_size);
-    crate::candidate_window::show(&page, state.last_caret.get(), Box::new(|_| {}));
+    crate::candidate_window::show(&page, fallback_caret_rect(state), Box::new(|_| {}));
     state.hint_shown.set(true);
 }
 
