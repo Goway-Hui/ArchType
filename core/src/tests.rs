@@ -244,7 +244,7 @@ fn history_survives_save_and_load() {
 fn rare_chars_listed_last_and_never_in_sentences() {
     // 频次小于 1 的单字是大字表补进来的（tools/rime2tsv.py --extra-chars）：
     // 一个音节的字要全列出来，但只排在最后，也不拿来组句
-    let mut e = engine(concat!(
+    let e = engine(concat!(
         "shi\t是\t9000\nshi\t十\t8000\nshi\t时\t7000\n",
         "shi shi\t事实\t5000\n",
         "shi\t𠯜\t0.7\nshi\t䊓\t0.8\nshi\t戠\t0.9\n",
@@ -295,7 +295,7 @@ fn rare_chars_listed_last_and_never_in_sentences() {
 fn ext_chars_hidden_by_char_not_by_freq() {
     // 通用规范汉字表里的扩展区字（𬭩）照常出；别的扩展区单字不管频次多少都藏（万象词库
     // 把它们记成普通单字）；含这些字的词不受影响
-    let mut e = engine(concat!(
+    let e = engine(concat!(
         "yang\t氧\t9000\nyang\t𬭩\t0.7\nyang\t𪦲\t600\n",
         "an kang\t𩽾𩾌\t50\n",
     ));
@@ -335,7 +335,7 @@ fn lookup_common_drops_rare_chars() {
 #[test]
 fn other_split_heads_come_before_chars() {
     // houxuanci 也能切成 hou xu | an ci：「后续」排在生僻字前面（常用字之后）
-    let mut e = engine(concat!(
+    let e = engine(concat!(
         "hou xuan ci\t候选词\t3000\nhou xuan\t候选\t4000\n",
         "hou xu\t后续\t3000\nan\t按\t5000\n",
         "hou\t后\t9000\nhou\t侯\t300\nhou\t㕈\t0.8\n",
@@ -354,7 +354,7 @@ fn other_split_heads_come_before_chars() {
 fn first_syllable_chars_come_before_other_splits() {
     // linglianjie：输入框里切的是 ling'lian'jie。第一页放不下的 ling 的常用字（零）要排在
     // 换一种切法的词（ling li | an jie 的「凌厉」）前面；li | ng lian jie 不算一种切法
-    let mut e = engine(concat!(
+    let e = engine(concat!(
         "ling\t令\t9000\nling\t灵\t8000\nling\t领\t7000\nling\t另\t6000\n",
         "ling\t凌\t5000\nling\t玲\t4000\nling\t零\t3000\nling\t龄\t2000\n",
         "ling\t㖫\t0.8\n",
@@ -384,7 +384,7 @@ fn first_syllable_chars_come_before_other_splits() {
 #[test]
 fn other_split_chars_come_last() {
     // fangan 也能切成 fan | gan：「反」排在 fang 的所有单字（包括生僻字）后面
-    let mut e = engine(concat!(
+    let e = engine(concat!(
         "fang an\t方案\t9000\n",
         "fang\t放\t9000\nfang\t方\t8000\nfang\t房\t7000\nfang\t防\t6000\n",
         "fang\t访\t5000\nfang\t仿\t4000\nfang\t纺\t3000\nfang\t㑂\t0.8\n",
@@ -636,7 +636,7 @@ fn complete_syllable_chars_survive_crowded_completions() {
         tsv.push_str(&format!("{syllable}\t{c}\t{}\n", 100_000 - i * 1000));
     }
     let lexicon: Arc<dyn Lexicon> = Arc::new(MemoryLexicon::from_tsv_str(&tsv).unwrap());
-    let mut e = Engine::new(lexicon, Arc::new(BigramLm::default()));
+    let e = Engine::new(lexicon, Arc::new(BigramLm::default()));
     e.set_max_candidates(300);
     let texts: Vec<String> = e.input("lia").into_iter().map(|c| c.text).collect();
     assert_eq!(texts.first().map(String::as_str), Some("俩"), "{texts:?}");
@@ -807,7 +807,7 @@ fn fuzzy_matches_zh_z() {
     let lexicon: Arc<dyn Lexicon> =
         Arc::new(MemoryLexicon::from_tsv_str("zhi dao\t知道\t5000\n").unwrap());
     let lm: Arc<dyn LanguageModel> = Arc::new(BigramLm::default());
-    let mut e = Engine::new(lexicon, lm);
+    let e = Engine::new(lexicon, lm);
     // 纠错会把 zidao 当成漏按 h，这里只测模糊音开关；关着时的兜底另测
     e.set_typo_correction(false);
     e.set_fuzzy_fallback(false);
@@ -827,7 +827,7 @@ fn fuzzy_matches_nasal() {
     let lexicon: Arc<dyn Lexicon> =
         Arc::new(MemoryLexicon::from_tsv_str("shang dian\t商店\t5000\n").unwrap());
     let lm: Arc<dyn LanguageModel> = Arc::new(BigramLm::default());
-    let mut e = Engine::new(lexicon, lm);
+    let e = Engine::new(lexicon, lm);
     e.set_fuzzy(true);
     assert!(
         e.input("sangdian").iter().any(|c| c.text == "商店"),
@@ -873,7 +873,7 @@ fn fuzzy_groups_filter() {
         .unwrap(),
     );
     let lm: Arc<dyn LanguageModel> = Arc::new(BigramLm::default());
-    let mut e = Engine::new(lexicon, lm);
+    let e = Engine::new(lexicon, lm);
     e.set_typo_correction(false);
     e.set_fuzzy(true);
     let has = |e: &Engine, input: &str, word: &str| e.input(input).iter().any(|c| c.text == word);
@@ -902,7 +902,7 @@ fn fuzzy_new_groups() {
         .unwrap(),
     );
     let lm: Arc<dyn LanguageModel> = Arc::new(BigramLm::default());
-    let mut e = Engine::new(lexicon, lm);
+    let e = Engine::new(lexicon, lm);
     e.set_typo_correction(false);
     e.set_fuzzy(true);
     let has = |e: &Engine, input: &str, word: &str| e.input(input).iter().any(|c| c.text == word);
@@ -931,7 +931,7 @@ fn fuzzy_pair_groups() {
         .unwrap(),
     );
     let lm: Arc<dyn LanguageModel> = Arc::new(BigramLm::default());
-    let mut e = Engine::new(lexicon, lm);
+    let e = Engine::new(lexicon, lm);
     e.set_typo_correction(false);
     e.set_fuzzy(true);
     e.set_fuzzy_fallback(false);
@@ -1005,7 +1005,7 @@ fn position(e: &Engine, input: &str, word: &str) -> Option<usize> {
 fn fuzzy_off_still_offers_common_word_when_exact_reading_is_junk() {
     // 模糊音关着：yingai 精确读音只能凑出「因 | 该」，按模糊音是「应该」，给出来排第一；
     // 精确读音本身有词时（dansi -> 单丝）不兜底
-    let mut e = Engine::new(
+    let e = Engine::new(
         Arc::new(
             MemoryLexicon::from_tsv_str(concat!(
                 "yin\t因\t50000\n",
@@ -1027,7 +1027,7 @@ fn fuzzy_off_still_offers_common_word_when_exact_reading_is_junk() {
 
 #[test]
 fn fuzzy_competes_with_exact_reading() {
-    let mut e = fuzzy_rank_engine();
+    let e = fuzzy_rank_engine();
     e.set_typo_correction(false);
     e.set_fuzzy_fallback(false);
     // 关掉模糊音（也不兜底）时照旧只有精确读音
@@ -1062,7 +1062,7 @@ fn fuzzy_competes_with_exact_reading() {
 #[test]
 fn fuzzy_competes_with_exact_reading_shuangpin() {
     use crate::shuangpin::Scheme;
-    let mut e = fuzzy_rank_engine();
+    let e = fuzzy_rank_engine();
     e.set_shuangpin(true);
     e.set_shuangpin_scheme(Scheme::Xiaohe);
     // 小鹤：zs = zong，sz = sou，si = si，culd = cu lai，djsi = dan si
@@ -1080,14 +1080,14 @@ fn fuzzy_competes_with_exact_reading_shuangpin() {
 #[test]
 fn fuzzy_penalty_counts_each_rule() {
     // 用的模糊音越多扣得越多：dan shi 一处，dang shi 两处
-    let mut e = engine("dan shi\t但是\t1000\ndang shi\t当时\t1000\n");
+    let e = engine("dan shi\t但是\t1000\ndang shi\t当时\t1000\n");
     e.set_typo_correction(false);
     e.set_fuzzy(true);
     let c = e.input("dansi");
     let at = |w: &str| c.iter().position(|x| x.text == w);
     assert!(at("但是").unwrap() < at("当时").unwrap());
     // 同一个音节里声母、韵母各算一处：san -> shan 一处，san -> shang 两处
-    let mut e = engine("dai san\t带伞\t1000\ndai shan\t带山\t1000\ndai shang\t带上\t1000\n");
+    let e = engine("dai san\t带伞\t1000\ndai shan\t带山\t1000\ndai shang\t带上\t1000\n");
     e.set_typo_correction(false);
     e.set_fuzzy(true);
     let c = e.input("daisan");
@@ -1132,7 +1132,7 @@ fn shuangpin_input() {
         MemoryLexicon::from_tsv_str("zhong guo\t中国\t8000\nni hao\t你好\t10000\n").unwrap(),
     );
     let lm: Arc<dyn LanguageModel> = Arc::new(BigramLm::default());
-    let mut e = Engine::new(lexicon, lm);
+    let e = Engine::new(lexicon, lm);
     assert!(
         !e.input("vsgo").iter().any(|c| c.text == "中国"),
         "默认全拼模式下 vsgo 不应命中"
@@ -1169,7 +1169,7 @@ fn shuangpin_abbrev_engine(scheme: crate::shuangpin::Scheme) -> Engine {
         .unwrap(),
     );
     let lm: Arc<dyn LanguageModel> = Arc::new(BigramLm::default());
-    let mut e = Engine::new(lexicon, lm);
+    let e = Engine::new(lexicon, lm);
     e.set_max_candidates(100);
     e.set_shuangpin(true);
     e.set_shuangpin_scheme(scheme);
@@ -1181,7 +1181,7 @@ fn shuangpin_abbrev_initials_only() {
     // #268：双拼里只打声母（简拼）。s m 在自然码、小鹤里都读不通（sian），整个当简拼
     use crate::shuangpin::Scheme;
     for scheme in [Scheme::Ziranma, Scheme::Xiaohe] {
-        let mut e = shuangpin_abbrev_engine(scheme);
+        let e = shuangpin_abbrev_engine(scheme);
         let c = e.input("sm");
         assert_eq!(c[0].text, "什么", "{scheme:?} sm：{c:?}");
         assert_eq!(c[0].consumed, 2);
@@ -1251,7 +1251,7 @@ fn shuangpin_colliding_readings_rank_together() {
         .unwrap(),
     );
     let lm: Arc<dyn LanguageModel> = Arc::new(BigramLm::default());
-    let mut e = Engine::new(lexicon, lm);
+    let e = Engine::new(lexicon, lm);
     e.set_shuangpin(true);
     e.set_shuangpin_scheme(Scheme::Ziranma);
     let texts =
@@ -1269,7 +1269,7 @@ fn shuangpin_colliding_readings_rank_together() {
 
 fn shuangpin_collision_engine() -> Engine {
     use crate::shuangpin::Scheme;
-    let mut e = engine(concat!(
+    let e = engine(concat!(
         "luo ji\t逻辑\t100000\n",
         "luo ji\t落籍\t10\n",
         "luo\t落\t40000\n",
@@ -1355,7 +1355,7 @@ fn shuangpin_prefix_and_trailing_key() {
         .unwrap(),
     );
     let lm: Arc<dyn LanguageModel> = Arc::new(BigramLm::default());
-    let mut e = Engine::new(lexicon, lm);
+    let e = Engine::new(lexicon, lm);
     e.set_shuangpin(true);
     // 自然码 vs go rf：句首词「中」用掉前 2 个键
     let c = e.input("vsgorf");
@@ -1534,7 +1534,7 @@ fn prefix_candidates_do_not_split_a_syllable() {
         "{:?}",
         long.iter().map(|c| &c.text).collect::<Vec<_>>()
     );
-    assert!(long.len() <= e.config.max_candidates.max(1));
+    assert!(long.len() <= e.config().max_candidates.max(1));
 }
 
 /// 句首候选用掉的输入必须正好是它自己的拼音：带隔音符、双拼都一样。
@@ -1553,7 +1553,7 @@ fn head_candidates_consume_exactly_their_own_pinyin() {
         "wo\t我\t900000\n",
         "xi huan\t喜欢\t500000\n",
     );
-    let mut e = engine(tsv);
+    let e = engine(tsv);
     e.set_max_candidates(60);
     for input in ["xianshijichang", "xi'an'shi'ji'chang", "xi'anshi'jichang"] {
         let list = e.input(input);
@@ -1598,7 +1598,7 @@ fn head_candidates_consume_exactly_their_own_pinyin() {
 /// 换一种切法才对得上的长词（jieran 切成 ji er an 的「己二胺」）不能压过自然切法的常用词（截然）。
 #[test]
 fn long_word_from_another_split_does_not_beat_common_word() {
-    let mut e = engine(concat!(
+    let e = engine(concat!(
         "jie ran\t截然\t52375\n",
         "jie\t介\t90000\n",
         "ran\t然\t900000\n",
@@ -1618,7 +1618,7 @@ fn long_word_from_another_split_does_not_beat_common_word() {
 /// （ie il ce = che chuang ce，「撤出」che chu 只用掉 ie 两个键，选了会多上屏一个字）。
 #[test]
 fn shuangpin_heads_never_resplit_syllables() {
-    let mut e = engine(concat!(
+    let e = engine(concat!(
         "che\t车\t900000\n",
         "che\t撤\t90000\n",
         "chuang\t窗\t900000\n",
@@ -1654,7 +1654,7 @@ fn exact_homophones_come_before_head_candidates() {
     for i in 0..40 {
         tsv.push_str(&format!("yong de\t用的{i}\t{}\n", 900000 - i));
     }
-    let mut e = engine(&tsv);
+    let e = engine(&tsv);
     e.set_max_candidates(300);
     let input = "tongde";
     let list = e.input(input);
@@ -1707,7 +1707,7 @@ fn later_pages_list_every_homophone_and_head_word() {
         tsv.push_str(&format!("shi\t字{i}\t{}\n", 1000 - i));
     }
     tsv.push_str("shi jie\t世界\t9000\nshi jie\t视界\t50\njie\t界\t500\n");
-    let mut e = engine(&tsv);
+    let e = engine(&tsv);
     e.set_max_candidates(300);
     let one: Vec<String> = e.input("shi").into_iter().map(|c| c.text).collect();
     for i in 0..40 {
@@ -1721,15 +1721,15 @@ fn later_pages_list_every_homophone_and_head_word() {
     let head = two.iter().find(|c| c.text == "字39").expect("单字在后面");
     assert_eq!(head.consumed, 3);
 
-    let mut off = engine(&tsv);
+    let off = engine(&tsv);
     off.set_max_candidates(300);
-    off.config.more_candidates = false;
+    off.set_more_candidates(false);
     assert!(off.input("shi").len() < 40);
 }
 
 #[test]
 fn raw_candidate_survives_a_full_list() {
-    let mut e = engine(concat!(
+    let e = engine(concat!(
         "he\t和\t9000\nhe\t何\t8000\nhe\t合\t7000\n",
         "lo\t咯\t500\nluo\t落\t400\n",
     ));
@@ -1757,7 +1757,7 @@ fn traditional_candidates() {
     let lexicon: Arc<dyn Lexicon> =
         Arc::new(MemoryLexicon::from_tsv_str("zhong guo\t中国\t8000\n").unwrap());
     let lm: Arc<dyn LanguageModel> = Arc::new(BigramLm::default());
-    let mut e = Engine::new(lexicon, lm);
+    let e = Engine::new(lexicon, lm);
     e.install_converter(Converter::from_tsv_str("国\t國\n").unwrap());
     assert_eq!(e.input("zhongguo")[0].text, "中国");
     e.set_traditional(true);
@@ -1775,7 +1775,7 @@ fn traditional_phrase_candidates() {
         .unwrap(),
     );
     let lm: Arc<dyn LanguageModel> = Arc::new(BigramLm::default());
-    let mut e = Engine::new(lexicon, lm);
+    let e = Engine::new(lexicon, lm);
     e.install_converter(
         Converter::from_tsv_str(
             "发\t發\n干\t幹\n头\t頭\n净\t淨\n软\t軟\n头发\t頭髮\n干净\t乾淨\n软件\t軟體\n",

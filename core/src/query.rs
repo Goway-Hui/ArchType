@@ -30,7 +30,7 @@ impl Engine {
         }
         result.retain(|c| !words.contains(&c.text));
         // 自定义编码可能对应很多词（custom.tsv 里同一个编码写了十几条），按候选上限截断
-        let max = self.config.max_candidates.max(1);
+        let max = self.config().max_candidates.max(1);
         let front: Vec<Candidate> = words
             .into_iter()
             .take(max)
@@ -55,9 +55,10 @@ impl Engine {
     /// 双拼：先把键翻成全拼（`vsgo` -> `zhong'guo`），再走全拼那一套，
     /// 最后把候选用掉的全拼字节数换回双拼键的字节数。
     pub(crate) fn shuangpin_candidates(&self, raw: &str, at_ms: u64) -> Result<Vec<Candidate>> {
+        let cfg = self.config();
         let display = raw.trim();
         let leading = raw.len() - raw.trim_start().len();
-        let scheme = self.config.shuangpin_scheme;
+        let scheme = cfg.shuangpin_scheme;
         let variants = crate::shuangpin::decode(scheme, display);
         let abbrev = self.shuangpin_abbrev_reading(display);
         let Some(first) = variants.first() else {
@@ -91,7 +92,7 @@ impl Engine {
         let (primary, found) = if variants.len() == 1 {
             (first, None)
         } else {
-            let max = self.config.max_candidates.max(1);
+            let max = cfg.max_candidates.max(1);
             let mut best: Option<(usize, f64)> = None;
             let mut merged = Vec::new();
             for (i, v) in variants.iter().enumerate() {
@@ -136,6 +137,7 @@ impl Engine {
         result: &mut Vec<Candidate>,
         at_ms: u64,
     ) -> Result<()> {
+        let cfg = self.config();
         let known = |c: &Candidate| {
             !is_raw_candidate(c) && !c.words.is_empty() && c.words.iter().all(|w| w.known)
         };
@@ -145,7 +147,7 @@ impl Engine {
             map_shuangpin_consumed(&mut front, abbrev, raw, display.len(), leading);
             front.retain(|c| !result.iter().any(|r| r.text == c.text));
             result.splice(0..0, front);
-            result.truncate(self.config.max_candidates.max(1));
+            result.truncate(cfg.max_candidates.max(1));
             return Ok(());
         }
         let keys = abbrev.ends.len();
@@ -159,17 +161,13 @@ impl Engine {
                     && c.pinyin.split_whitespace().count() == keys
             })
             .collect();
-        if self.config.traditional {
+        if cfg.traditional {
             self.apply_traditional(&mut words);
         }
         words.retain(|c| !result.iter().any(|r| r.text == c.text));
         words.retain(|c| c.words[0].freq >= EXACT_PROTECT_MIN_FREQ);
         // 候选满了也不挤掉双拼读出来的（翻页长尾最后的生僻字）
-        let room = self
-            .config
-            .max_candidates
-            .max(1)
-            .saturating_sub(result.len());
+        let room = cfg.max_candidates.max(1).saturating_sub(result.len());
         words.truncate(SHUANGPIN_ABBREV_WORDS.min(room));
         if words.is_empty() {
             return Ok(());
@@ -193,26 +191,25 @@ impl Engine {
         found: Option<Vec<Candidate>>,
         at_ms: u64,
     ) -> Result<Vec<Candidate>> {
+        let cfg = self.config();
         let display = raw.trim();
         let normalized = display.to_ascii_lowercase();
         let (mut result, mut graphs) = match found {
             Some(found) => (found, None),
-            None => {
-                self.run_query_with_graphs(&normalized, at_ms, self.config.fuzzy, completion)?
-            }
+            None => self.run_query_with_graphs(&normalized, at_ms, cfg.fuzzy, completion)?,
         };
 
         postprocess::stabilize_input(&mut result, &normalized);
         self.promote_custom(&mut result);
         // 普通全拼（未传 raw_display）可直接复用已建好的全拼图判断精确可读性，省一次建图
-        let known_plain = if raw_display.is_none() && !self.config.shuangpin {
+        let known_plain = if raw_display.is_none() && !cfg.shuangpin {
             graphs.as_ref().map(|g| g.full.has_exact_path())
         } else {
             None
         };
         self.append_raw_candidate(raw_display.unwrap_or(display), known_plain, &mut result);
         let english_only = drop_forced_chinese(&mut result);
-        if self.config.traditional {
+        if cfg.traditional {
             self.apply_traditional(&mut result);
         }
         for candidate in &mut result {
@@ -222,10 +219,10 @@ impl Engine {
             // 打的是英文词（iphone、hello）：硬解出来的中文都去掉了，也不补句首词
             return Ok(result);
         }
-        if (self.config.prefix_candidates > 0 || self.config.more_candidates) && graphs.is_none() {
+        if (cfg.prefix_candidates > 0 || cfg.more_candidates) && graphs.is_none() {
             graphs = self.build_query_graphs(&normalized, completion);
         }
-        if self.config.prefix_candidates > 0 {
+        if cfg.prefix_candidates > 0 {
             let leading = raw.len() - raw.trim_start().len();
             let mut prefix = match graphs.as_mut() {
                 Some(g) => self.prefix_candidates_with_graphs(g, completion)?,
@@ -234,7 +231,7 @@ impl Engine {
             let _ = prefix_on_syllable_boundaries(&result, &normalized, &mut prefix);
             for candidate in &mut prefix {
                 candidate.consumed = leading + letters_to_bytes(display, candidate.consumed);
-                if self.config.traditional {
+                if cfg.traditional {
                     if let Ok(conv) = self.converter.read() {
                         if !conv.is_empty() {
                             candidate.text = conv.convert(&candidate.text);
@@ -248,9 +245,9 @@ impl Engine {
                 head.consumed = leading + letters_to_bytes(display, head.consumed);
                 prefix.insert(0, head);
             }
-            compose_candidates(&mut result, prefix, self.config.max_candidates.max(1));
+            compose_candidates(&mut result, prefix, cfg.max_candidates.max(1));
         }
-        if self.config.more_candidates {
+        if cfg.more_candidates {
             if let Some(g) = graphs.as_mut() {
                 self.append_more_candidates(raw, display, &normalized, g, &mut result)?;
             }
@@ -259,11 +256,12 @@ impl Engine {
     }
 
     fn build_query_graphs(&self, normalized: &str, completion: bool) -> Option<QueryGraphs> {
+        let cfg = self.config();
         let parsed = parse(normalized).ok()?;
         if parsed.is_empty() {
             return None;
         }
-        let typo = self.config.typo_correction && !self.config.shuangpin;
+        let typo = cfg.typo_correction && !cfg.shuangpin;
         let full = SyllableGraph::build(
             &parsed,
             GraphOptions {
@@ -289,12 +287,12 @@ impl Engine {
         graphs: &mut QueryGraphs,
         completion: bool,
     ) -> Result<Vec<Candidate>> {
+        let cfg = self.config();
         if graphs.parsed.len() < 2 {
             return Ok(Vec::new());
         }
         let alt_abbrev;
-        let graph: &SyllableGraph = if graphs.full.has_exact_path() || !self.config.jianpin_fallback
-        {
+        let graph: &SyllableGraph = if graphs.full.has_exact_path() || !cfg.jianpin_fallback {
             &graphs.full
         } else if completion {
             graphs.abbrev_or_full()
@@ -313,22 +311,14 @@ impl Engine {
             alt_abbrev.as_ref().unwrap_or(&graphs.full)
         };
         let fuzzy_view;
-        let lexicon: &dyn Lexicon = if self.config.fuzzy {
-            fuzzy_view = FuzzyLexicon::new(
-                self.lexicon.as_ref(),
-                self.config.fuzzy_groups,
-                self.config.fuzzy_penalty,
-            );
+        let lexicon: &dyn Lexicon = if cfg.fuzzy {
+            fuzzy_view =
+                FuzzyLexicon::new(self.lexicon.as_ref(), cfg.fuzzy_groups, cfg.fuzzy_penalty);
             &fuzzy_view
         } else {
             self.lexicon.as_ref()
         };
-        let words = crate::beam::first_words(
-            graph,
-            lexicon,
-            &self.config.beam,
-            self.config.prefix_candidates,
-        );
+        let words = crate::beam::first_words(graph, lexicon, &cfg.beam, cfg.prefix_candidates);
         Ok(words
             .into_iter()
             .map(|(word, cost)| Candidate {
@@ -368,28 +358,25 @@ impl Engine {
         graphs: &mut QueryGraphs,
         result: &mut Vec<Candidate>,
     ) -> Result<()> {
-        let max = self.config.max_candidates.max(1);
+        let cfg = self.config();
+        let max = cfg.max_candidates.max(1);
         if graphs.parsed.is_empty() {
             return Ok(());
         }
-        let graph: &SyllableGraph = if graphs.full.has_exact_path() || !self.config.jianpin_fallback
-        {
+        let graph: &SyllableGraph = if graphs.full.has_exact_path() || !cfg.jianpin_fallback {
             &graphs.full
         } else {
             graphs.abbrev_or_full()
         };
         let fuzzy_view;
-        let lexicon: &dyn Lexicon = if self.config.fuzzy {
-            fuzzy_view = FuzzyLexicon::new(
-                self.lexicon.as_ref(),
-                self.config.fuzzy_groups,
-                self.config.fuzzy_penalty,
-            );
+        let lexicon: &dyn Lexicon = if cfg.fuzzy {
+            fuzzy_view =
+                FuzzyLexicon::new(self.lexicon.as_ref(), cfg.fuzzy_groups, cfg.fuzzy_penalty);
             &fuzzy_view
         } else {
             self.lexicon.as_ref()
         };
-        let words = crate::beam::all_first_words(graph, lexicon, &self.config.beam, max);
+        let words = crate::beam::all_first_words(graph, lexicon, &cfg.beam, max);
         if words.is_empty() {
             return Ok(());
         }
@@ -441,14 +428,14 @@ impl Engine {
         }
         // 句首词只留在音节边界上的（不把一个音节拆开）
         let mut other_splits = prefix_on_syllable_boundaries(result, normalized, &mut heads);
-        if self.config.shuangpin {
+        if cfg.shuangpin {
             // 双拼的音节边界由键对定死（ie | il 就是 che | chuang），不能换一种切法：
             // 换切法的「撤出」[che chu] 只用掉 ie 两个键，选了它会多上屏一个字
             other_splits.clear();
         }
         let leading = raw.len() - raw.trim_start().len();
         let mut seen: HashMap<String, ()> = result.iter().map(|c| (c.text.clone(), ())).collect();
-        let converter = if self.config.traditional {
+        let converter = if cfg.traditional {
             self.converter.read().ok()
         } else {
             None
@@ -581,7 +568,7 @@ impl Engine {
 
     /// 全拼下输入能否不靠纠错、补全切成完整音节。
     fn is_plain_pinyin(&self, display: &str) -> bool {
-        if self.config.shuangpin {
+        if self.config().shuangpin {
             return false;
         }
         let Ok(parsed) = parse(&display.to_ascii_lowercase()) else {
@@ -615,7 +602,8 @@ impl Engine {
         known_plain_pinyin: Option<bool>,
         candidates: &mut Vec<Candidate>,
     ) {
-        if !self.config.english_candidate || display.is_empty() || display.len() > 32 {
+        let cfg = self.config();
+        if !cfg.english_candidate || display.is_empty() || display.len() > 32 {
             return;
         }
         if !display.bytes().any(|b| b.is_ascii_alphabetic()) {
@@ -687,7 +675,7 @@ impl Engine {
         } else {
             None
         };
-        let max = self.config.max_candidates.max(1);
+        let max = cfg.max_candidates.max(1);
         let at = position.unwrap_or(candidates.len()).min(candidates.len());
         // 分数夹在前后两个候选之间，后面无论怎么重新排序（繁体转换会重排）位置都不变
         let score = match (
@@ -734,7 +722,7 @@ impl Engine {
         completion: bool,
         at_ms: u64,
     ) -> Result<Vec<Candidate>> {
-        self.run_query_with_graphs(normalized, at_ms, self.config.fuzzy, completion)
+        self.run_query_with_graphs(normalized, at_ms, self.config().fuzzy, completion)
             .map(|(found, _)| found)
     }
 
@@ -749,11 +737,12 @@ impl Engine {
         fuzzy: bool,
         completion: bool,
     ) -> Result<(Vec<Candidate>, Option<QueryGraphs>)> {
+        let cfg = self.config();
         let parsed = parse(normalized)?;
         if parsed.is_empty() {
             return Ok((Vec::new(), None));
         }
-        let typo = self.config.typo_correction && !self.config.shuangpin;
+        let typo = cfg.typo_correction && !cfg.shuangpin;
         let full = SyllableGraph::build(
             &parsed,
             GraphOptions {
@@ -775,19 +764,19 @@ impl Engine {
         if graphs.full.has_exact_path() {
             let mut found = self.query_once(&graphs.full, at_ms, fuzzy)?;
             self.keep_exact_syllable(&graphs.full, &mut found, at_ms, fuzzy)?;
-            if !fuzzy && self.config.fuzzy_fallback && !self.config.shuangpin {
+            if !fuzzy && cfg.fuzzy_fallback && !cfg.shuangpin {
                 self.fuzzy_fallback(&graphs.full, &mut found);
             }
             let any_known = found
                 .iter()
                 .any(|c| !c.words.is_empty() && c.words.iter().all(|w| w.known));
-            if !self.config.jianpin_fallback || any_known {
+            if !cfg.jianpin_fallback || any_known {
                 return Ok((found, Some(graphs)));
             }
         }
         // 否则简拼（zg、jzm）、全拼混简拼（kyi、yongzwen）与全拼补全/纠错都试，按分数合并
         let mut merged: Vec<Candidate> = Vec::new();
-        if self.config.jianpin_fallback {
+        if cfg.jianpin_fallback {
             if let Some(jianpin) = graphs.ensure_abbrev() {
                 let mut found = self.query_once(jianpin, at_ms, fuzzy)?;
                 if jianpin.mode() == GraphMode::Mixed {
@@ -806,7 +795,7 @@ impl Engine {
                 .total_cmp(&a.score)
                 .then_with(|| a.text.cmp(&b.text))
         });
-        result.truncate(self.config.max_candidates.max(1));
+        result.truncate(cfg.max_candidates.max(1));
         Ok((result, Some(graphs)))
     }
 
@@ -868,7 +857,7 @@ impl Engine {
             }
         }
         found.splice(0..0, extra);
-        found.truncate(self.config.max_candidates.max(1));
+        found.truncate(self.config().max_candidates.max(1));
         Ok(())
     }
 
@@ -879,6 +868,7 @@ impl Engine {
     ///
     /// 只查 2–4 个音节的精确切分，每种切分一次模糊查表，不再跑一遍束搜索。
     fn fuzzy_fallback(&self, graph: &SyllableGraph, found: &mut Vec<Candidate>) {
+        let cfg = self.config();
         let weak = found.first().is_none_or(|c| {
             c.words.len() >= 2
                 || c.features.typo_count > 0.0
@@ -892,11 +882,7 @@ impl Engine {
             return;
         }
         let top = found.first().map_or(f64::NEG_INFINITY, |c| c.score);
-        let view = FuzzyLexicon::new(
-            self.lexicon.as_ref(),
-            self.config.fuzzy_groups,
-            self.config.fuzzy_penalty,
-        );
+        let view = FuzzyLexicon::new(self.lexicon.as_ref(), cfg.fuzzy_groups, cfg.fuzzy_penalty);
         // 接着前文打时第一个词不在句首，和精确候选一样不加句首分
         let mid_sentence = !self.context().trim().is_empty();
         let mut segmentations = Vec::new();
@@ -933,7 +919,7 @@ impl Engine {
                     ..Feature::default()
                 };
                 let score = -view.cost(&entry)
-                    + self.config.beam.lm_weight * lm
+                    + cfg.beam.lm_weight * lm
                     + self.ranker.score(&feature) as f64;
                 if score < top + FUZZY_FALLBACK_LEAD {
                     continue;
@@ -964,18 +950,16 @@ impl Engine {
                 .total_cmp(&a.score)
                 .then_with(|| a.text.cmp(&b.text))
         });
-        found.truncate(self.config.max_candidates.max(1));
+        found.truncate(cfg.max_candidates.max(1));
     }
 
     fn query_once(&self, graph: &SyllableGraph, at_ms: u64, fuzzy: bool) -> Result<Vec<Candidate>> {
+        let cfg = self.config();
         // fuzzy 时用包装视图：精确读音之外再加上模糊音读音的词。
         let fuzzy_view;
         let lexicon: &dyn Lexicon = if fuzzy {
-            fuzzy_view = FuzzyLexicon::new(
-                self.lexicon.as_ref(),
-                self.config.fuzzy_groups,
-                self.config.fuzzy_penalty,
-            );
+            fuzzy_view =
+                FuzzyLexicon::new(self.lexicon.as_ref(), cfg.fuzzy_groups, cfg.fuzzy_penalty);
             &fuzzy_view
         } else {
             self.lexicon.as_ref()
@@ -994,7 +978,7 @@ impl Engine {
             at_ms,
             mid_sentence,
         };
-        let mut paths = beam_search(graph, lexicon, &lm, &self.config.beam);
+        let mut paths = beam_search(graph, lexicon, &lm, &cfg.beam);
         drop(pairs);
         if paths.is_empty() {
             return Ok(Vec::new());
@@ -1029,7 +1013,7 @@ impl Engine {
                 .then_with(|| a.text.cmp(&b.text))
         });
         let mut deduped = postprocess::exact_syllable_first(deduped);
-        deduped.truncate(self.config.max_candidates.max(1));
+        deduped.truncate(cfg.max_candidates.max(1));
         Ok(deduped)
     }
 
@@ -1044,7 +1028,7 @@ impl Engine {
     /// 比基准还顺的纠错路径记 0，不加分。
     fn nnlm_scores(&self, paths: &[BeamPath], typed: &[Option<usize>]) -> Vec<f32> {
         let mut out = vec![0.0f32; paths.len()];
-        let limit = self.config.nnlm_rerank;
+        let limit = self.config().nnlm_rerank;
         if limit == 0 || paths.len() < 2 {
             return out;
         }
@@ -1138,7 +1122,7 @@ impl Engine {
         let mid_sentence = !self.context().trim().is_empty();
         let score = if single_word && !mid_sentence {
             let start = self.lm.score(None, &path.words[0].text);
-            path.score - self.config.beam.lm_weight * start + rank_score
+            path.score - self.config().beam.lm_weight * start + rank_score
         } else {
             path.score + rank_score
         };

@@ -2,7 +2,7 @@
 //!
 //! 平台无关：Linux 上也能编、能测（macOS 层把 NSBundle 里的资源目录传进来）。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use archtype_core::lm::{load_lm, BigramLm, LanguageModel};
@@ -12,33 +12,23 @@ use crate::config::Config;
 
 /// 进程里共用的一份引擎：外壳在启动时（后台线程）载入，之后所有输入框共用。
 ///
-/// 指针来自 `Box::into_raw`，永不释放（进程活多久它活多久），所以借出来的引用是 `'static`。
-/// 输入法进程里所有改动都在主线程上串行做，没有并发访问。
+/// 由 `Box::leak` 放出 `'static` 共享引用，永不释放（进程活多久它活多久）。
+/// `Engine` 内部所有可变状态（配置、词库、历史、繁简表、五笔码表等）均由锁保护，
+/// 多线程宿主（Windows TSF 各线程）可以安全并发读写，不再需要 `&mut Engine`。
 #[derive(Clone, Copy)]
 pub struct EngineStore {
-    ptr: *mut Engine,
+    engine: &'static Engine,
 }
-
-// SAFETY: EngineStore 只在输入法进程里主线程上读写（配置变了、载入学习数据）；
-// 后台线程只把它放进 OnceLock，之后不再碰引擎。
-unsafe impl Send for EngineStore {}
-unsafe impl Sync for EngineStore {}
 
 impl EngineStore {
     pub fn new(engine: Engine) -> Self {
         Self {
-            ptr: Box::into_raw(Box::new(engine)),
+            engine: Box::leak(Box::new(engine)),
         }
     }
 
     pub fn get(&self) -> &'static Engine {
-        // SAFETY: 指针来自 Box::into_raw，没释放过（见类型文档）。
-        unsafe { &*self.ptr }
-    }
-
-    pub fn get_mut(&self) -> &'static mut Engine {
-        // SAFETY: 同 `get`，调用方保证主线程串行访问。
-        unsafe { &mut *self.ptr }
+        self.engine
     }
 }
 
@@ -106,25 +96,27 @@ impl Layout {
         if !bundled.is_file() {
             return None;
         }
-        if self.ensure_support_dir().is_err() {
-            return Some(bundled);
+        // Windows 上 .wcache 统一写在 %LOCALAPPDATA%\ArchType\cache（见 core::lexicon），
+        // 直接读安装目录里的只读 lexicon.tsv 即可，不再往 %APPDATA% 复制 50MB 副本，
+        // 避免每次启动重复拷贝和多进程删文件竞争。
+        #[cfg(windows)]
+        {
+            Some(bundled)
         }
-        let link = self.support_dir.join("lexicon.tsv");
-        match std::fs::read_link(&link) {
-            Ok(target) if target == bundled => Some(link),
-            _ => {
-                let _ = std::fs::remove_file(&link);
-                // Windows 没有 symlink 权限时退回复制一份（词库几十 MB，但只拷这一次）
-                #[cfg(unix)]
-                let created = std::os::unix::fs::symlink(&bundled, &link);
-                #[cfg(windows)]
-                let created = match std::os::windows::fs::symlink_file(&bundled, &link) {
-                    Ok(()) => Ok(()),
-                    Err(_) => std::fs::copy(&bundled, &link).map(|_| ()),
-                };
-                match created {
-                    Ok(()) => Some(link),
-                    Err(_) => Some(bundled),
+        #[cfg(not(windows))]
+        {
+            if self.ensure_support_dir().is_err() {
+                return Some(bundled);
+            }
+            let link = self.support_dir.join("lexicon.tsv");
+            match std::fs::read_link(&link) {
+                Ok(target) if target == bundled => Some(link),
+                _ => {
+                    let _ = std::fs::remove_file(&link);
+                    match std::os::unix::fs::symlink(&bundled, &link) {
+                        Ok(()) => Some(link),
+                        Err(_) => Some(bundled),
+                    }
                 }
             }
         }
@@ -208,7 +200,7 @@ pub fn load_engine(layout: &Layout, config: &Config) -> Result<Engine, String> {
 /// 设置里管引擎的部分（模糊音、纠错、双拼、生僻字、繁体、五笔码表），和 Linux 的 applyCoreSettings 一样。
 ///
 /// 返回要记日志的问题（不认识的双拼方案、简繁表或五笔码表载入失败）。
-pub fn apply_engine_settings(engine: &mut Engine, config: &Config, layout: &Layout) -> Vec<String> {
+pub fn apply_engine_settings(engine: &Engine, config: &Config, layout: &Layout) -> Vec<String> {
     let mut problems = Vec::new();
     engine.set_fuzzy(config.fuzzy);
     engine.set_fuzzy_groups(config.fuzzy_groups());
@@ -257,11 +249,7 @@ pub fn apply_engine_settings(engine: &mut Engine, config: &Config, layout: &Layo
 }
 
 fn expand_tilde(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/") {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        return Path::new(&home).join(rest);
-    }
-    PathBuf::from(path)
+    archtype_core::llama::expand_home(path)
 }
 
 #[cfg(test)]
@@ -287,11 +275,12 @@ mod tests {
         std::fs::write(resource.join("lexicon.tsv"), LEXICON).unwrap();
         let layout = Layout::new(&resource, &support);
         let config = Config::default();
-        let mut engine = load_engine(&layout, &config).expect("载入引擎");
+        let engine = load_engine(&layout, &config).expect("载入引擎");
 
+        #[cfg(unix)]
         assert!(layout.support_dir.join("lexicon.tsv").is_symlink());
 
-        let problems = apply_engine_settings(&mut engine, &config, &layout);
+        let problems = apply_engine_settings(&engine, &config, &layout);
         assert!(problems.is_empty(), "{problems:?}");
         let _ = std::fs::remove_dir_all(&resource);
         let _ = std::fs::remove_dir_all(&support);

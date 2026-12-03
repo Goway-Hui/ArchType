@@ -6,10 +6,15 @@
 use std::path::PathBuf;
 
 use archtype_shell::engine::Layout;
+use windows::core::GUID;
 use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_SZ,
-    REG_VALUE_TYPE,
+    RegCloseKey, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY,
+    REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+};
+use windows::Win32::UI::Shell::{
+    FOLDERID_LocalAppData, FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
 };
 
 pub fn install_dir() -> PathBuf {
@@ -29,9 +34,38 @@ pub fn support_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("ARCHTYPE_DATA_DIR") {
         return dir.into();
     }
-    std::env::var_os("APPDATA")
-        .map(|dir| PathBuf::from(dir).join("ArchType"))
-        .unwrap_or_else(|| PathBuf::from("."))
+    if let Some(dir) = std::env::var_os("APPDATA") {
+        return PathBuf::from(dir).join("ArchType");
+    }
+    if let Some(dir) = known_folder(&FOLDERID_RoamingAppData) {
+        return dir.join("ArchType");
+    }
+    if let Some(dir) = std::env::var_os("USERPROFILE") {
+        return PathBuf::from(dir)
+            .join("AppData")
+            .join("Roaming")
+            .join("ArchType");
+    }
+    PathBuf::from(".")
+}
+
+pub fn local_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(dir).join("ArchType");
+    }
+    if let Some(dir) = known_folder(&FOLDERID_LocalAppData) {
+        return dir.join("ArchType");
+    }
+    support_dir()
+}
+
+fn known_folder(id: &GUID) -> Option<PathBuf> {
+    unsafe {
+        let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let path = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const std::ffi::c_void));
+        path.filter(|s| !s.is_empty()).map(PathBuf::from)
+    }
 }
 
 pub fn layout() -> Layout {
@@ -65,11 +99,12 @@ fn registry_install_dir() -> Option<PathBuf> {
             Some(&mut size),
         );
         let _ = RegCloseKey(key);
-        if err != ERROR_SUCCESS || kind != REG_SZ {
+        if err != ERROR_SUCCESS || (kind != REG_SZ && kind != REG_EXPAND_SZ) {
             return None;
         }
-        let len = (size as usize / 2).saturating_sub(1);
-        let path = String::from_utf16_lossy(&buf[..len.min(buf.len())]);
+        let units = (size as usize / 2).min(buf.len());
+        let trimmed = buf[..units].iter().position(|&u| u == 0).unwrap_or(units);
+        let path = String::from_utf16_lossy(&buf[..trimmed]);
         (!path.is_empty()).then(|| PathBuf::from(path))
     }
 }

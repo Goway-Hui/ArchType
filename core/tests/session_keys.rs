@@ -458,7 +458,7 @@ fn insertion_order_emoji_keycap_date_time() {
 fn shuangpin_display_and_date_key() {
     // key_harness：「双拼编辑区显示全拼」；双拼时日期时间看首选的拼音
     let lexicon: Arc<dyn Lexicon> = Arc::new(MemoryLexicon::from_tsv_str(LEXICON).unwrap());
-    let mut engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
+    let engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
     engine.set_shuangpin(true);
     let engine: &'static Engine = Box::leak(Box::new(engine));
     let mut session = with(engine);
@@ -593,7 +593,7 @@ fn traditional_learns_the_lexicon_form() {
         MemoryLexicon::from_tsv_str("wan\t晚\t9000\nwan\t万\t100\nli\t理\t9000\nli\t里\t100\n")
             .unwrap(),
     );
-    let mut engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
+    let engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
     engine.install_converter(Converter::from_tsv_str("万\t萬\n里\t裏\n万里\t萬里\n").unwrap());
     engine.set_traditional(true);
     let shown = |engine: &Engine| {
@@ -789,7 +789,7 @@ hao\t好\t8000
 
 fn many_engine() -> &'static Engine {
     let lexicon: Arc<dyn Lexicon> = Arc::new(MemoryLexicon::from_tsv_str(MANY).unwrap());
-    let mut engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
+    let engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
     engine.set_max_candidates(300);
     Box::leak(Box::new(engine))
 }
@@ -1169,7 +1169,7 @@ fn expanded_panel_second_screen() {
         })
         .collect();
     let lexicon: Arc<dyn Lexicon> = Arc::new(MemoryLexicon::from_tsv_str(&tsv).unwrap());
-    let mut engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
+    let engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
     engine.set_max_candidates(300);
     let engine: &'static Engine = Box::leak(Box::new(engine));
     let mut session = with(engine);
@@ -1275,7 +1275,7 @@ fn shuangpin_semicolon_is_a_key_on_odd_count() {
     // 打满一对以后分号不进编辑区（开了选词键时选第 2 个也不行：分号是 ing 键）
     use archtype_core::session::SelectKeys;
     let lexicon: Arc<dyn Lexicon> = Arc::new(MemoryLexicon::from_tsv_str(MANY).unwrap());
-    let mut engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
+    let engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
     engine.set_shuangpin(true);
     engine.set_shuangpin_scheme(archtype_core::shuangpin::Scheme::Microsoft);
     let engine: &'static Engine = Box::leak(Box::new(engine));
@@ -2740,7 +2740,7 @@ fn caret_stays_at_end_while_translating() {
 fn caret_shuangpin_shows_keys() {
     // 双拼显示成全拼（zhong'guo）时换不回光标位置：光标在中间时显示打的键
     let lexicon: Arc<dyn Lexicon> = Arc::new(MemoryLexicon::from_tsv_str(LEXICON).unwrap());
-    let mut engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
+    let engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
     engine.set_shuangpin(true);
     let engine: &'static Engine = Box::leak(Box::new(engine));
     let mut session = with(engine);
@@ -3191,7 +3191,7 @@ fn wubi_custom_codes_come_first() {
 #[test]
 fn wubi_traditional_output() {
     let lexicon: Arc<dyn Lexicon> = Arc::new(MemoryLexicon::from_tsv_str(LEXICON).unwrap());
-    let mut engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
+    let engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
     engine.set_traditional(true);
     engine.install_converter(Converter::from_tsv_str("国\t國\n发\t發\n").unwrap());
     engine.set_wubi(wubi_table());
@@ -3487,7 +3487,7 @@ fn abandoning_never_commits() {
     type_keys(&mut session, "znihao");
     assert_eq!(session.reset(false).commit, None, "五笔的临时拼音");
 
-    let mut shuangpin = Engine::new(
+    let shuangpin = Engine::new(
         Arc::new(MemoryLexicon::from_tsv_str("zhong guo\t中国\t9000\n").unwrap()),
         Arc::new(BigramLm::default()),
     );

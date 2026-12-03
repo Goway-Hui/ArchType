@@ -156,7 +156,7 @@ fn main() {
         }
     };
     let lexicon: Arc<dyn Lexicon> = Arc::new(lexicon);
-    let mut engine = Engine::new(lexicon, lm);
+    let engine = Engine::new(lexicon, lm);
     if let Some(beam) = beam {
         engine.set_beam_size(beam);
     }

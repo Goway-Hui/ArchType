@@ -2,9 +2,9 @@
 //!
 //! 平台外壳只提供资源目录和数据目录（`Layout`），其余逻辑 macOS 与 Windows 共用。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use archtype_core::sync::mutex_lock;
 use archtype_core::translate::Translator;
@@ -13,6 +13,9 @@ use crate::config::Config;
 use crate::engine::{load_engine, EngineStore, Layout};
 use crate::stats::Stats;
 use crate::translate::{translate_config, TranslatorStore};
+
+/// 配置文件热重载节流间隔：连打期间每 500ms 最多 `stat()` 一次磁盘。
+const WATCH_THROTTLE: Duration = Duration::from_millis(500);
 
 /// 收到 SIGTERM / 关机一类的终止请求：主线程看到后保存再退。
 static TERMINATE: AtomicBool = AtomicBool::new(false);
@@ -25,10 +28,18 @@ pub fn terminate_requested() -> bool {
     TERMINATE.load(Ordering::SeqCst)
 }
 
+struct WatchState {
+    config_stamp: Option<SystemTime>,
+    custom_stamp: Option<SystemTime>,
+    key_stamp: Option<SystemTime>,
+    last_check: Option<Instant>,
+}
+
 pub struct Runtime {
     pub layout: Layout,
     config: Mutex<Config>,
-    config_stamp: Mutex<Option<SystemTime>>,
+    config_generation: AtomicU64,
+    watch: Mutex<WatchState>,
     engine: OnceLock<EngineStore>,
     translator: TranslatorStore,
     stats: Stats,
@@ -38,7 +49,9 @@ pub struct Runtime {
 impl Runtime {
     pub fn new(layout: Layout) -> Self {
         let config = Config::load(&layout.config_path().to_string_lossy());
-        let stamp = modified(&layout.config_path());
+        let config_stamp = modified(&layout.config_path());
+        let custom_stamp = modified(&layout.custom_words_path());
+        let key_stamp = modified(&layout.support_dir.join("translate.key"));
         let translator = TranslatorStore::new();
         translator
             .get()
@@ -47,7 +60,7 @@ impl Runtime {
             &crate::stats::stats_path(&layout.support_dir),
             config.typing_stats,
         )
-        .expect("建统计记录器");
+        .unwrap_or_else(Stats::disabled);
         archtype_core::recent_emoji::set_path(
             &layout
                 .support_dir
@@ -57,7 +70,13 @@ impl Runtime {
         Self {
             layout,
             config: Mutex::new(config),
-            config_stamp: Mutex::new(stamp),
+            config_generation: AtomicU64::new(1),
+            watch: Mutex::new(WatchState {
+                config_stamp,
+                custom_stamp,
+                key_stamp,
+                last_check: None,
+            }),
             engine: OnceLock::new(),
             translator,
             stats,
@@ -104,30 +123,79 @@ impl Runtime {
         mutex_lock(&self.config).clone()
     }
 
-    /// 配置文件变了就重读；返回新的设置（没变返回 None）。
-    pub fn reload_config_if_changed(&self) -> Option<Config> {
-        let path = self.layout.config_path();
-        let stamp = modified(&path);
-        let mut known = mutex_lock(&self.config_stamp);
-        if *known == stamp {
+    pub fn config_generation(&self) -> u64 {
+        self.config_generation.load(Ordering::Acquire)
+    }
+
+    /// 检查 `archtype.conf`、`custom.tsv`、`translate.key` 是否有更新。
+    /// `throttle = true` 时每 500ms 最多访问一次磁盘。
+    fn refresh_if_changed(&self, throttle: bool) -> Option<Config> {
+        let now = Instant::now();
+        let mut watch = mutex_lock(&self.watch);
+        if throttle {
+            if let Some(last) = watch.last_check {
+                if now.duration_since(last) < WATCH_THROTTLE {
+                    return None;
+                }
+            }
+        }
+        watch.last_check = Some(now);
+
+        let custom_path = self.layout.custom_words_path();
+        let custom_stamp = modified(&custom_path);
+        if watch.custom_stamp != custom_stamp {
+            watch.custom_stamp = custom_stamp;
+            if let Some(engine) = self.engine() {
+                let _ = engine.get().load_custom_words(&custom_path);
+            }
+        }
+
+        let conf_path = self.layout.config_path();
+        let key_path = self.layout.support_dir.join("translate.key");
+        let conf_stamp = modified(&conf_path);
+        let key_stamp = modified(&key_path);
+        if watch.config_stamp == conf_stamp && watch.key_stamp == key_stamp {
             return None;
         }
-        *known = stamp;
-        let config = Config::load(&path.to_string_lossy());
+        watch.config_stamp = conf_stamp;
+        watch.key_stamp = key_stamp;
+        drop(watch);
+
+        let config = Config::load(&conf_path.to_string_lossy());
         self.translator
             .get()
             .configure(translate_config(&config, &self.layout));
         self.stats().set_enabled(config.typing_stats);
         *mutex_lock(&self.config) = config.clone();
+        self.config_generation.fetch_add(1, Ordering::AcqRel);
         Some(config)
+    }
+
+    /// 配置文件变了就重读；返回新的设置（没变返回 None）。
+    pub fn reload_config_if_changed(&self) -> Option<Config> {
+        self.refresh_if_changed(false)
+    }
+
+    /// 多线程宿主（如 Windows TSF 各 UI 线程）用的配置同步：
+    /// 磁盘检查按 500ms 节流，只要进程内任意线程读到了新配置，其它线程凭版本号也能拿到最新配置。
+    pub fn sync_config(&self, seen_generation: &mut u64) -> Option<Config> {
+        let _ = self.refresh_if_changed(true);
+        let current = self.config_generation.load(Ordering::Acquire);
+        if current != *seen_generation {
+            *seen_generation = current;
+            Some(self.config())
+        } else {
+            None
+        }
     }
 
     /// 写回设置（设置窗口改的是磁盘上的文件；外壳这边也跟上）。
     pub fn store_config(&self, config: Config) {
         let path = self.layout.config_path();
         let stamp = modified(&path);
-        *mutex_lock(&self.config_stamp) = stamp;
+        mutex_lock(&self.watch).config_stamp = stamp;
         *mutex_lock(&self.config) = config;
+        self.config_generation.fetch_add(1, Ordering::AcqRel);
     }
 }
 

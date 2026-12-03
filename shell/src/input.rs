@@ -86,12 +86,9 @@ impl Input {
         auto_pair_ok: bool,
     ) -> Vec<String> {
         self.config = config.clone();
-        let engine = match self.owned_engine.as_deref_mut() {
+        let engine = match self.owned_engine.as_deref() {
             Some(engine) => engine,
-            None => {
-                let shared = self.shared_engine.expect("attach 时给了共用引擎");
-                shared.get_mut()
-            }
+            None => self.shared_engine.expect("attach 时给了共用引擎").get(),
         };
         let problems = apply_engine_settings(engine, config, &self.layout);
         if let Some(translator) = self.shared_translator {

@@ -794,6 +794,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Implemented Categories（KEYBOARD）缺失或大括号格式错误' }
           reg query $tip
           if ($LASTEXITCODE -ne 0) { throw 'CTF TIP 没写进去' }
+          reg query "$tip\Category\Category\{13a016df-560b-46cd-947a-4c3af1e0e35d}\{6f2d3c1a-7b4e-4c2d-9e31-2a5b8f0c7d11}"
+          if ($LASTEXITCODE -ne 0) { throw 'CTF TIP Category（IMMERSIVESUPPORT）缺失' }
+          reg query "$tip\Category\Item\{6f2d3c1a-7b4e-4c2d-9e31-2a5b8f0c7d11}\{046b8c80-1647-40f7-9b21-b93b81aabc1b}"
+          if ($LASTEXITCODE -ne 0) { throw 'CTF TIP Category Item（DISPLAYATTRIBUTEPROVIDER）缺失' }
           reg query "$tip\LanguageProfile\0x00000804\{4a8b2c6d-1f3e-4a9b-8c7d-2e5f6a7b8c9d}"
           if ($LASTEXITCODE -ne 0) { throw 'LanguageProfile（0804）缺失或大括号格式错误' }
           reg query "$tip\LanguageProfile\0x00000404\{4a8b2c6d-1f3e-4a9b-8c7d-2e5f6a7b8c9d}"
@@ -889,6 +893,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "COM 注册没写进去" }
           reg query "HKCR\CLSID\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\Implemented Categories\{34745C63-B2F0-4784-8B67-5E12C8701A31}"
           if ($LASTEXITCODE -ne 0) { throw "64 位 Implemented Categories 没写进去" }
+          reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\Category\Category\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}"
+          if ($LASTEXITCODE -ne 0) { throw "CTF TIP Category（IMMERSIVESUPPORT）没写进去" }
           reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\LanguageProfile\0x00000804\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}" /v IconFile
           if ($LASTEXITCODE -ne 0) { throw "CTF TIP 0804 Profile 缺少 IconFile" }
           reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\LanguageProfile\0x00000404\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}"

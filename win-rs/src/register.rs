@@ -6,13 +6,14 @@
 //! 用户输入法列表（`HKCU\Control Panel\International\User Profile`）按用户存，
 //! 由 `--enable-profile` / `--disable-profile` 维护；MSI 在安装后和卸载前各调一次。
 
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{PCSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HMODULE, WIN32_ERROR,
+    FreeLibrary, BOOL, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
+    HMODULE, WIN32_ERROR,
 };
 use windows::Win32::System::LibraryLoader::{
-    GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LoadLibraryW,
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 };
 #[cfg(target_arch = "x86_64")]
 use windows::Win32::System::Registry::KEY_WOW64_32KEY;
@@ -23,7 +24,10 @@ use windows::Win32::System::Registry::{
     REG_SZ,
 };
 
-use crate::{CLSID_TEXTSERVICE, GUID_KEYBOARD_CAT, GUID_PROFILE, GUID_TEXTSERVICE_CAT};
+use crate::{CLSID_TEXTSERVICE, GUID_PROFILE, TSF_CATEGORIES};
+
+#[cfg(test)]
+use crate::GUID_TEXTSERVICE_CAT;
 
 /// 注册到 `LanguageProfile` 的中文区域 LCID，与 [`language_id_for`] 对应。
 const CHINESE_LCIDS: [u16; 5] = [0x0804, 0x1004, 0x0404, 0x0C04, 0x1404];
@@ -83,20 +87,15 @@ fn register_view(
         "Apartment",
         access,
     ))?;
-    check(set_sz_with(
-        HKEY_CLASSES_ROOT,
-        &category_key(&clsid_key, &GUID_TEXTSERVICE_CAT),
-        "",
-        "",
-        access,
-    ))?;
-    check(set_sz_with(
-        HKEY_CLASSES_ROOT,
-        &category_key(&clsid_key, &GUID_KEYBOARD_CAT),
-        "",
-        "",
-        access,
-    ))?;
+    for cat in &TSF_CATEGORIES {
+        check(set_sz_with(
+            HKEY_CLASSES_ROOT,
+            &category_key(&clsid_key, cat),
+            "",
+            "",
+            access,
+        ))?;
+    }
 
     let tip = format!(r"{TIP_KEY}\{clsid}");
     check(set_dword_with(
@@ -106,6 +105,21 @@ fn register_view(
         1,
         access,
     ))?;
+    // TSF 标准分类项（等价于 ITfCategoryMgr::RegisterCategory）：
+    // Windows 10/11 现代应用（Edge/UWP/Terminal/开始菜单）和系统托盘依赖 TIP\Category\{Category,Item}。
+    for cat in &TSF_CATEGORIES {
+        let cat_str = guid_string(cat);
+        check(create_empty_key_with(
+            HKEY_LOCAL_MACHINE,
+            &format!(r"{tip}\Category\Category\{cat_str}\{clsid}"),
+            access,
+        ))?;
+        check(create_empty_key_with(
+            HKEY_LOCAL_MACHINE,
+            &format!(r"{tip}\Category\Item\{clsid}\{cat_str}"),
+            access,
+        ))?;
+    }
     if with_profiles {
         let ico = std::path::Path::new(install).join("archtype.ico");
         let icon_file = if ico.is_file() {
@@ -232,10 +246,15 @@ fn language_id_for(key: &str) -> Option<u16> {
         "zh-hk" | "zh-hant-hk" => 0x0C04,
         "zh-mo" | "zh-hant-mo" => 0x1404,
         _ => {
-            // 旧式键名就是 LCID 的十六进制（0804、00000804 这类）。
+            // 旧式键名就是 LCID 的十六进制（0804、00000804 这类）；只认中文 LCID，绝不写进 en-US 等其它语言。
             if lower.len() >= 4 && lower.len() <= 8 && lower.chars().all(|c| c.is_ascii_hexdigit())
             {
-                u16::from_str_radix(&lower[lower.len() - 4..], 16).ok()?
+                let id = u16::from_str_radix(&lower[lower.len() - 4..], 16).ok()?;
+                if CHINESE_LCIDS.contains(&id) {
+                    id
+                } else {
+                    return None;
+                }
             } else {
                 return None;
             }
@@ -309,12 +328,15 @@ pub fn enable_profile() -> Result<(), String> {
         return Err("没找到中文（zh）的语言键：请先在系统设置里添加中文语言".into());
     }
     for (key, language_id) in targets {
+        let value_name = profile_value_name(language_id, &clsid, &profile);
         check(set_dword(
             HKEY_CURRENT_USER,
             &format!(r"{USER_PROFILE_KEY}\{key}"),
-            &profile_value_name(language_id, &clsid, &profile),
+            &value_name,
             1,
         ))?;
+        // 通知系统输入法配置立即生效（无需注销重登）
+        let _ = call_install_layout_or_tip(&value_name, 0);
     }
     Ok(())
 }
@@ -331,16 +353,62 @@ pub fn disable_profile() -> Result<(), String> {
         let Some(language_id) = language_id_for(&key) else {
             continue;
         };
+        let value_name = profile_value_name(language_id, &clsid, &profile);
+        // ILOT_UNINSTALL = 0x00000001：通知 ctfmon/任务栏立即撤掉该输入法条目
+        let _ = call_install_layout_or_tip(&value_name, 0x0000_0001);
         match delete_value(
             HKEY_CURRENT_USER,
             &format!(r"{USER_PROFILE_KEY}\{key}"),
-            &profile_value_name(language_id, &clsid, &profile),
+            &value_name,
         ) {
             ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => {}
             other => return Err(format!("删输入法条目失败：错误码 {}", other.0)),
         }
     }
     Ok(())
+}
+
+/// 动态调用 `input.dll!InstallLayoutOrTip` 让输入法列表改动立刻生效（不强依赖导入库）。
+fn call_install_layout_or_tip(tip_spec: &str, flags: u32) -> bool {
+    type FnType = unsafe extern "system" fn(*const u16, u32) -> BOOL;
+    let dll = crate::paths::wide("input.dll");
+    let spec = crate::paths::wide(tip_spec);
+    unsafe {
+        let Ok(module) = LoadLibraryW(PCWSTR(dll.as_ptr())) else {
+            return false;
+        };
+        let ok = GetProcAddress(module, PCSTR(c"InstallLayoutOrTip".as_ptr() as *const u8))
+            .map(|proc| {
+                let func: FnType = std::mem::transmute(proc);
+                func(spec.as_ptr(), flags).as_bool()
+            })
+            .unwrap_or(false);
+        let _ = FreeLibrary(module);
+        ok
+    }
+}
+
+fn create_empty_key_with(root: HKEY, path: &str, access: REG_SAM_FLAGS) -> WIN32_ERROR {
+    let path_w = crate::paths::wide(path);
+    unsafe {
+        let mut key = HKEY::default();
+        let mut disposition = REG_CREATE_KEY_DISPOSITION(0);
+        let err = RegCreateKeyExW::<HKEY, PCWSTR, PCWSTR>(
+            root,
+            PCWSTR(path_w.as_ptr()),
+            0,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            access,
+            None,
+            &mut key,
+            Some(&mut disposition),
+        );
+        if err == ERROR_SUCCESS {
+            let _ = RegCloseKey(key);
+        }
+        err
+    }
 }
 
 fn check(err: WIN32_ERROR) -> Result<(), String> {
@@ -516,6 +584,8 @@ mod tests {
             assert_eq!(language_id_for(key), Some(expected), "{key}");
         }
         assert_eq!(language_id_for("en-US"), None);
+        assert_eq!(language_id_for("0409"), None);
+        assert_eq!(language_id_for("00000409"), None);
         assert_eq!(language_id_for("zh-Hant-XX"), None);
     }
 }

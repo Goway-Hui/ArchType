@@ -16,7 +16,7 @@ fn engine(lexicon_tsv: &str) -> Engine {
 #[test]
 fn shuangpin_with_fuzzy() {
     // 双拼输入 zidk = zi + dao，词库里只有 zhi dao，需要模糊音兜底
-    let mut e = engine("zhi dao\t知道\t5000\n");
+    let e = engine("zhi dao\t知道\t5000\n");
     e.set_shuangpin(true);
     e.set_fuzzy(true);
     let list = e.input("zidk");
@@ -30,7 +30,7 @@ fn shuangpin_with_fuzzy() {
 #[test]
 fn fuzzy_adds_without_replacing_typed() {
     // 词库同时有照着打的 zi dao 和模糊音的 zhi dao：模糊音只能加候选，不能把照着打的顶掉
-    let mut e = engine("zi dao\t自道\t5000\nzhi dao\t知道\t5000\n");
+    let e = engine("zi dao\t自道\t5000\nzhi dao\t知道\t5000\n");
     e.set_shuangpin(true);
     e.set_fuzzy(true);
     let list = e.input("zidk");
@@ -45,7 +45,7 @@ fn fuzzy_adds_without_replacing_typed() {
 
 #[test]
 fn traditional_with_user_word() {
-    let mut e = engine("ni hao\t你好\t5000\n");
+    let e = engine("ni hao\t你好\t5000\n");
     e.install_converter(Converter::from_tsv_str("国\t國\n").unwrap());
     e.set_traditional(true);
     e.add_user_word("zhong guo", "中国", 1000.0).unwrap();
@@ -59,7 +59,7 @@ fn traditional_with_user_word() {
 
 #[test]
 fn traditional_with_context() {
-    let mut e = engine("xian\t先\t50000\nxi an\t西安\t1000\n");
+    let e = engine("xian\t先\t50000\nxi an\t西安\t1000\n");
     // 真的把字换掉（不是恒等映射），才验证得到「输出被转换」；上下文仍应选中 xi an 的西安
     e.install_converter(Converter::from_tsv_str("安\t晏\n").unwrap());
     e.set_traditional(true);
@@ -74,7 +74,7 @@ fn traditional_with_context() {
 
 #[test]
 fn shuangpin_keeps_raw_candidate() {
-    let mut e = engine("ni hao\t你好\t5000\n");
+    let e = engine("ni hao\t你好\t5000\n");
     e.set_shuangpin(true);
     // 双拼模式下打英文，原始串要原样给出，而不是被当成双拼键位
     let list = e.input("hello");
@@ -104,7 +104,7 @@ fn repeated_selection_boosts_candidate() {
 #[test]
 fn auto_learn_under_shuangpin() {
     // 插件在双拼模式下会把「键位串」当拼音传进来，自动学习要把它们展开成全拼
-    let mut e = engine("ni hao\t你好\t5000\n");
+    let e = engine("ni hao\t你好\t5000\n");
     e.set_shuangpin(true);
     // 阿 = aa，特 = te
     for _ in 0..3 {
@@ -125,7 +125,7 @@ fn auto_learn_under_shuangpin() {
 
 #[test]
 fn shuangpin_with_traditional() {
-    let mut e = engine("zhong guo\t中国\t8000\n");
+    let e = engine("zhong guo\t中国\t8000\n");
     e.set_shuangpin(true);
     e.set_traditional(true);
     e.install_converter(Converter::from_tsv_str("国\t國\n").unwrap());
@@ -139,7 +139,7 @@ fn shuangpin_with_traditional() {
 
 #[test]
 fn fuzzy_with_traditional() {
-    let mut e = engine("zhong guo\t中国\t8000\n");
+    let e = engine("zhong guo\t中国\t8000\n");
     e.set_fuzzy(true);
     e.set_traditional(true);
     e.install_converter(Converter::from_tsv_str("国\t國\n").unwrap());

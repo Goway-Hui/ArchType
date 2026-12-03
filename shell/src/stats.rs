@@ -41,17 +41,30 @@ impl Stats {
         Some(stats)
     }
 
+    /// 降级用的空记录器（例如 Windows AppContainer 沙箱里数据目录不可写时，避免 panic 拖垮宿主）。
+    pub fn disabled() -> Self {
+        Self {
+            handle: std::ptr::null_mut(),
+        }
+    }
+
     pub fn set_enabled(&self, enabled: bool) {
+        if self.handle.is_null() {
+            return;
+        }
         unsafe { archtype_stats_set_enabled(self.handle, i32::from(enabled)) };
     }
 
     pub fn enabled(&self) -> bool {
+        if self.handle.is_null() {
+            return false;
+        }
         unsafe { archtype_stats_enabled(self.handle) != 0 }
     }
 
     /// 一次物理按键（macOS 为 `NSEvent.keyCode`，Windows 为 Win32 `VK_*`）。
     pub fn record_key(&self, key_code: u16, sensitive: bool) {
-        if !self.enabled() || sensitive {
+        if self.handle.is_null() || !self.enabled() || sensitive {
             return;
         }
         unsafe {
@@ -75,7 +88,7 @@ impl Stats {
         candidate_index: usize,
         sensitive: bool,
     ) {
-        if !self.enabled() || sensitive {
+        if self.handle.is_null() || !self.enabled() || sensitive {
             return;
         }
         let Ok(text) = CString::new(text) else {
@@ -98,7 +111,7 @@ impl Stats {
 
     /// 把攒着的计数交给写文件线程（失焦、退出时调）。
     pub fn flush(&self) {
-        if !self.enabled() {
+        if self.handle.is_null() || !self.enabled() {
             return;
         }
         unsafe {
@@ -108,6 +121,9 @@ impl Stats {
 
     /// 等写文件线程写完（退出前用）。
     pub fn wait(&self, timeout_ms: i64) {
+        if self.handle.is_null() {
+            return;
+        }
         unsafe {
             archtype_stats_wait(self.handle, timeout_ms);
         }
@@ -116,7 +132,9 @@ impl Stats {
 
 impl Drop for Stats {
     fn drop(&mut self) {
-        unsafe { archtype_stats_free(self.handle) };
+        if !self.handle.is_null() {
+            unsafe { archtype_stats_free(self.handle) };
+        }
     }
 }
 

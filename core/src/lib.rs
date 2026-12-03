@@ -223,7 +223,7 @@ pub struct Engine {
     /// 通用模型本身：换掉、去掉领域模型时从它重新混。
     general_lm: Arc<dyn LanguageModel>,
     ranker: Arc<dyn Ranker>,
-    config: EngineConfig,
+    config: RwLock<EngineConfig>,
     /// 用户选词历史：候选文本 -> (次数, 上次时间)。
     history: RwLock<HashMap<String, HistoryEntry>>,
     /// 光标前已上屏的文本，用于上下文 bigram 特征。
@@ -262,7 +262,7 @@ impl Engine {
             general_lm: lm.clone(),
             lm,
             ranker: Arc::new(LinearRanker::default()),
-            config: EngineConfig::default(),
+            config: RwLock::new(EngineConfig::default()),
             history: RwLock::new(HashMap::new()),
             context: RwLock::new(String::new()),
             pairs: RwLock::new(UserPairs::default()),
@@ -340,15 +340,16 @@ impl Engine {
 
     /// 带时间戳的 [`Engine::record_selection_with_pinyin`]。
     pub fn record_selection_with_pinyin_at(&self, word: &str, pinyin: Option<&str>, at_ms: u64) {
+        let cfg = self.config();
         let word = &self.lexicon_form(word);
         let heat = self.record_selection_at(word, at_ms);
-        if !self.config.auto_learn || word.is_empty() {
+        if !cfg.auto_learn || word.is_empty() {
             return;
         }
         let Some(pinyin) = pinyin.filter(|p| !p.trim().is_empty()) else {
             return;
         };
-        let threshold = f64::from(self.config.auto_learn_threshold.max(1));
+        let threshold = f64::from(cfg.auto_learn_threshold.max(1));
         if reached(heat, threshold) {
             self.add_learned_word(word, pinyin, heat);
         } else if self.take_new_word(word, at_ms) {
@@ -358,19 +359,18 @@ impl Engine {
 
     /// 学到的词收进用户词库。heat 是选用热度，决定频次。
     fn add_learned_word(&self, word: &str, pinyin: &str, heat: f64) {
+        let cfg = self.config();
         // 候选带的拼音已经是全拼（双拼也翻好了）；以前的前端会传双拼键位串（如 "vsgo"），
         // 那样的要先展开，否则用户词会带着一串无效音节存进去，永远也打不出来。
         let trimmed = pinyin.trim();
         // 会话传进来的已经是全拼：单音节词（shi、zhong）没有空格，不能再当双拼键位串展开
         // （shi -> shang'ch，zhong -> 空），否则用户词会学坏
-        let pinyin = if self.config.shuangpin
-            && !trimmed.contains(' ')
-            && !crate::syllable::is_valid(trimmed)
-        {
-            crate::shuangpin::to_full_pinyin(self.config.shuangpin_scheme, trimmed)
-        } else {
-            pinyin.to_string()
-        };
+        let pinyin =
+            if cfg.shuangpin && !trimmed.contains(' ') && !crate::syllable::is_valid(trimmed) {
+                crate::shuangpin::to_full_pinyin(cfg.shuangpin_scheme, trimmed)
+            } else {
+                pinyin.to_string()
+            };
         if pinyin.trim().is_empty() {
             return;
         }
@@ -405,12 +405,13 @@ impl Engine {
             self.record_selection_with_pinyin_at(word, Some(pinyin), at_ms);
             return;
         }
+        let cfg = self.config();
         let heat = self.record_selection_at(word, at_ms);
-        if !self.config.auto_learn || word.is_empty() || pinyin.trim().is_empty() {
+        if !cfg.auto_learn || word.is_empty() || pinyin.trim().is_empty() {
             return;
         }
         // 收的时候至少给到「选够次数」那一档的频次，下次一打就排前面
-        let threshold = f64::from(self.config.auto_learn_threshold.max(1));
+        let threshold = f64::from(cfg.auto_learn_threshold.max(1));
         if self.lexicon.entry(word).is_some()
             || reached(heat, threshold)
             || self.take_new_word(word, at_ms)
@@ -648,7 +649,7 @@ impl Engine {
     /// 忘词都得用转换前的写法：词库、热度、搭配都按它查，关掉繁体后学过的词也照样能用。
     /// 不是上一次 input() 的候选就原样返回。
     pub fn lexicon_form(&self, shown: &str) -> String {
-        if self.config.traditional {
+        if self.config().traditional {
             if let Some(words) = self
                 .last_words
                 .read()
@@ -666,7 +667,7 @@ impl Engine {
     /// 词库里的写法在候选里显示成什么：开着繁体就转一次。
     pub(crate) fn shown_text(&self, text: &str) -> String {
         match self.converter.read() {
-            Ok(conv) if self.config.traditional && !conv.is_empty() => conv.convert(text),
+            Ok(conv) if self.config().traditional && !conv.is_empty() => conv.convert(text),
             _ => text.to_string(),
         }
     }
@@ -789,8 +790,10 @@ impl Engine {
             .unwrap_or(0.0)
     }
 
-    pub fn with_config(mut self, config: EngineConfig) -> Self {
-        self.config = config;
+    pub fn with_config(self, config: EngineConfig) -> Self {
+        if let Ok(mut slot) = self.config.write() {
+            *slot = config;
+        }
         self
     }
 
@@ -799,13 +802,19 @@ impl Engine {
         self
     }
 
-    pub fn set_beam_size(&mut self, beam_size: usize) {
-        self.config.beam.beam_size = beam_size.max(1);
+    fn update_config(&self, f: impl FnOnce(&mut EngineConfig)) {
+        if let Ok(mut slot) = self.config.write() {
+            f(&mut slot);
+        }
+    }
+
+    pub fn set_beam_size(&self, beam_size: usize) {
+        self.update_config(|c| c.beam.beam_size = beam_size.max(1));
     }
 
     /// 开关模糊音。
-    pub fn set_fuzzy(&mut self, on: bool) {
-        self.config.fuzzy = on;
+    pub fn set_fuzzy(&self, on: bool) {
+        self.update_config(|c| c.fuzzy = on);
     }
 
     /// 把模糊音索引先建好。模糊音打开或者兜底（默认开）都要用；不先建的话，第一次碰到
@@ -815,58 +824,60 @@ impl Engine {
     }
 
     /// 模糊音关着时的兜底（见 [`EngineConfig::fuzzy_fallback`]），默认开。
-    pub fn set_fuzzy_fallback(&mut self, on: bool) {
-        self.config.fuzzy_fallback = on;
+    pub fn set_fuzzy_fallback(&self, on: bool) {
+        self.update_config(|c| c.fuzzy_fallback = on);
     }
 
     /// 设置打开的模糊音分组（`syllable::fuzzy::*` 位掩码）。不用重建索引。
-    pub fn set_fuzzy_groups(&mut self, groups: u32) {
-        self.config.fuzzy_groups = groups & crate::syllable::fuzzy::ALL;
+    pub fn set_fuzzy_groups(&self, groups: u32) {
+        self.update_config(|c| c.fuzzy_groups = groups & crate::syllable::fuzzy::ALL);
     }
 
-    pub fn set_typo_correction(&mut self, on: bool) {
-        self.config.typo_correction = on;
+    pub fn set_typo_correction(&self, on: bool) {
+        self.update_config(|c| c.typo_correction = on);
     }
 
     /// 全拼走不通时是否试简拼（见 [`EngineConfig::jianpin_fallback`]），默认开。
-    pub fn set_jianpin_fallback(&mut self, on: bool) {
-        self.config.jianpin_fallback = on;
+    pub fn set_jianpin_fallback(&self, on: bool) {
+        self.update_config(|c| c.jianpin_fallback = on);
     }
 
     /// 是否也出 CJK 扩展 B 区及以后的单字（默认不出，常见字体显示不了；通用规范汉字表里的照常）。
-    pub fn set_rare_ext_chars(&mut self, on: bool) {
-        self.config.beam.rare_ext_chars = on;
+    pub fn set_rare_ext_chars(&self, on: bool) {
+        self.update_config(|c| c.beam.rare_ext_chars = on);
     }
 
     /// 开关双拼。
-    pub fn set_shuangpin(&mut self, on: bool) {
-        self.config.shuangpin = on;
+    pub fn set_shuangpin(&self, on: bool) {
+        self.update_config(|c| c.shuangpin = on);
     }
 
     /// 选双拼方案（不改开关）。
-    pub fn set_shuangpin_scheme(&mut self, scheme: crate::shuangpin::Scheme) {
-        self.config.shuangpin_scheme = scheme;
+    pub fn set_shuangpin_scheme(&self, scheme: crate::shuangpin::Scheme) {
+        self.update_config(|c| c.shuangpin_scheme = scheme);
     }
 
     /// 双拼的简拼开关（见 [`EngineConfig::shuangpin_abbrev`]）。
-    pub fn set_shuangpin_abbrev(&mut self, on: bool) {
-        self.config.shuangpin_abbrev = on;
+    pub fn set_shuangpin_abbrev(&self, on: bool) {
+        self.update_config(|c| c.shuangpin_abbrev = on);
     }
 
     /// 双拼的简拼读法（每个键当一个声母）；开关关着、不全是声母时 None。
     fn shuangpin_abbrev_reading(&self, input: &str) -> Option<crate::shuangpin::Decoded> {
-        (self.config.shuangpin_abbrev && self.config.jianpin_fallback)
-            .then(|| crate::shuangpin::abbrev(self.config.shuangpin_scheme, input))
+        let cfg = self.config();
+        (cfg.shuangpin_abbrev && cfg.jianpin_fallback)
+            .then(|| crate::shuangpin::abbrev(cfg.shuangpin_scheme, input))
             .flatten()
     }
 
     /// 编辑区里怎么显示还没选的输入：双拼翻成全拼（`vsgo` -> `zhong'guo`），全拼返回 None。
     /// 按双拼读不通、只能当简拼时显示简拼（`sm` -> `s'm`）。
     pub fn shuangpin_display(&self, input: &str) -> Option<String> {
-        if !self.config.shuangpin {
+        let cfg = self.config();
+        if !cfg.shuangpin {
             return None;
         }
-        let scheme = self.config.shuangpin_scheme;
+        let scheme = cfg.shuangpin_scheme;
         if crate::shuangpin::decode(scheme, input).is_empty() {
             if let Some(abbrev) = self.shuangpin_abbrev_reading(input) {
                 return Some(abbrev.pinyin);
@@ -876,8 +887,8 @@ impl Engine {
     }
 
     /// 开关繁体输出。
-    pub fn set_traditional(&mut self, on: bool) {
-        self.config.traditional = on;
+    pub fn set_traditional(&self, on: bool) {
+        self.update_config(|c| c.traditional = on);
     }
 
     /// 载入简繁映射表，返回条目数。
@@ -982,7 +993,7 @@ impl Engine {
                 .total_cmp(&a.score)
                 .then_with(|| a.text.cmp(&b.text))
         });
-        list.truncate(self.config.max_candidates.max(1));
+        list.truncate(self.config().max_candidates.max(1));
         *candidates = list;
     }
 
@@ -1006,8 +1017,12 @@ impl Engine {
         self.wubi.read().ok().and_then(|t| t.clone())
     }
 
-    pub fn set_max_candidates(&mut self, max_candidates: usize) {
-        self.config.max_candidates = max_candidates.max(1);
+    pub fn set_max_candidates(&self, max_candidates: usize) {
+        self.update_config(|c| c.max_candidates = max_candidates.max(1));
+    }
+
+    pub fn set_more_candidates(&self, on: bool) {
+        self.update_config(|c| c.more_candidates = on);
     }
 
     pub fn lexicon(&self) -> &Arc<UserLexicon> {
@@ -1079,8 +1094,8 @@ impl Engine {
         &self.lm
     }
 
-    pub fn config(&self) -> &EngineConfig {
-        &self.config
+    pub fn config(&self) -> EngineConfig {
+        self.config.read().map(|c| c.clone()).unwrap_or_default()
     }
 
     /// 基于上一词的候选预测（「预测词库」）：先是用户学到的搭配（prev 后面选过的，热的在前，
@@ -1248,7 +1263,8 @@ impl Engine {
     }
 
     pub fn try_input_at(&self, raw: &str, at_ms: u64) -> Result<Vec<Candidate>> {
-        let mut result = if self.config.shuangpin {
+        let cfg = self.config();
+        let mut result = if cfg.shuangpin {
             self.shuangpin_candidates(raw, at_ms)?
         } else {
             self.pinyin_candidates(raw, None, true, None, at_ms)?
@@ -1259,7 +1275,7 @@ impl Engine {
             for c in &result {
                 if !is_raw_candidate(c) {
                     let words: Vec<String> = c.words.iter().map(|w| w.text.clone()).collect();
-                    if self.config.traditional {
+                    if cfg.traditional {
                         last.insert(words.concat(), words.clone());
                     }
                     last.insert(c.text.clone(), words);

@@ -6,6 +6,8 @@
 #![cfg(windows)]
 
 mod candidate_window;
+mod display_attr;
+mod lang_bar;
 pub mod paths;
 pub mod register;
 mod text_service;
@@ -58,10 +60,36 @@ pub unsafe extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *m
 pub const CLSID_TEXTSERVICE: GUID = GUID::from_u128(0x6f2d3c1a_7b4e_4c2d_9e31_2a5b8f0c7d11);
 /// 语言 profile 的 GUID（中文 zh-CN 键盘）。
 pub const GUID_PROFILE: GUID = GUID::from_u128(0x4a8b2c6d_1f3e_4a9b_8c7d_2e5f6a7b8c9d);
-/// 「文本服务」类别。
+/// 预编辑下划线显示属性 GUID（`ITfDisplayAttributeProvider`）。
+pub const GUID_DISPLAY_ATTR_INPUT: GUID = GUID::from_u128(0x8c1e4a2b_9f3d_4e71_a562_7d8c9b0e1f23);
+/// 任务栏输入模式语言栏按钮 GUID（`GUID_LBI_INPUTMODE`）。
+pub const GUID_LBI_INPUTMODE: GUID = GUID::from_u128(0x2c77a81e_41cc_4178_a3a7_5f8a987568e6);
+
+/// `GUID_TFCAT_TIP_KEYBOARD`（TSF 键盘输入法类别）。
 pub const GUID_TEXTSERVICE_CAT: GUID = GUID::from_u128(0x34745c63_b2f0_4784_8b67_5e12c8701a31);
-/// 「键盘」类别。
+/// `GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`（Windows 8/10/11 现代应用 / UWP / Edge / Windows Terminal 支持）。
 pub const GUID_KEYBOARD_CAT: GUID = GUID::from_u128(0x13a016df_560b_46cd_947a_4c3af1e0e35d);
+/// `GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT`（系统托盘语言栏支持）。
+pub const GUID_SYSTRAY_CAT: GUID = GUID::from_u128(0x25504fb4_7bab_4bc1_9c69_cf81890f0ef5);
+/// `GUID_TFCAT_TIPCAP_SECUREMODE`（安全模式支持）。
+pub const GUID_SECUREMODE_CAT: GUID = GUID::from_u128(0x49d2f9ce_1f5e_11d7_a6d3_00065b84435c);
+/// `GUID_TFCAT_TIPCAP_UIELEMENTENABLED`（UIElement 感知支持）。
+pub const GUID_UIELEMENT_CAT: GUID = GUID::from_u128(0x49d2f9cf_1f5e_11d7_a6d3_00065b84435c);
+/// `GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT`（输入模式隔间支持）。
+pub const GUID_INPUTMODE_CAT: GUID = GUID::from_u128(0xccf05dd7_4a87_11d7_a6e2_00065b84435c);
+/// `GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER`（预编辑显示属性提供者）。
+pub const GUID_DISPLAY_ATTR_CAT: GUID = GUID::from_u128(0x046b8c80_1647_40f7_9b21_b93b81aabc1b);
+
+/// TSF TIP 所需注册的全部标准分类 GUID。
+pub const TSF_CATEGORIES: [GUID; 7] = [
+    GUID_TEXTSERVICE_CAT,
+    GUID_KEYBOARD_CAT,
+    GUID_SYSTRAY_CAT,
+    GUID_SECUREMODE_CAT,
+    GUID_UIELEMENT_CAT,
+    GUID_INPUTMODE_CAT,
+    GUID_DISPLAY_ATTR_CAT,
+];
 
 /// COM in-proc server 工厂入口（由 Windows COM 运行时调用）。
 ///

@@ -1,43 +1,49 @@
-//! TSF 文本服务：激活/停用、键事件 → 会话 → 上屏。
-//!
-//! M1 只做骨架：激活后把键交给 `archtype_shell::input::Input`，有整词固定的结果
-//! （`Frame.commit`）就插入；编辑区（composition / preedit）留给 M2。没有 preedit 时
-//! 会话「还没上屏的拼音」不会显示，`handled` 的键要放给应用，避免吞键。
+//! TSF 文本服务：激活/停用、键事件 → 会话 → 组合/上屏、预编辑下划线、焦点同步与任务栏图标。
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::{LazyLock, Once};
 
 use archtype_core::session::{key_hints, Frame, KeyAction, Mode};
 use archtype_shell::input::Input;
 use archtype_shell::keys::win::{translate_key_down, virtual_key, VoiceKey};
-use archtype_shell::keys::{keysym, Modifiers};
+use archtype_shell::keys::{keysym, KeyInput, Modifiers};
 use archtype_shell::panel::Page;
 use archtype_shell::runtime::Runtime;
 use archtype_shell::view::page_from_frame;
 use archtype_shell::voice::{Voice, VOICE_ERROR, VOICE_LISTENING, VOICE_RECOGNIZING, VOICE_RESULT};
-use windows::core::{implement, w, Interface, Result, PCWSTR};
-use windows::Win32::Foundation::{BOOL, FALSE, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::core::{implement, w, Interface, Result, GUID, VARIANT};
+use windows::Win32::Foundation::{
+    BOOL, E_FAIL, E_INVALIDARG, FALSE, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetKeyboardLayout, GetKeyboardState, MapVirtualKeyW, ToUnicodeEx, MAPVK_VK_TO_VSC,
+    GetKeyState, GetKeyboardLayout, GetKeyboardState, MapVirtualKeyW, ToUnicodeEx,
+    MAPVK_VSC_TO_VK_EX,
 };
 use windows::Win32::UI::TextServices::{
-    ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition,
-    ITfEditSession, ITfEditSession_Impl, ITfInputScope, ITfInsertAtSelection, ITfKeyEventSink,
-    ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfTextInputProcessorEx,
-    ITfTextInputProcessorEx_Impl, ITfTextInputProcessor_Impl, ITfThreadMgr, InputScope,
-    GUID_PROP_INPUTSCOPE, IS_PASSWORD, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
-    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_NOQUERY,
-    TF_SELECTION, TF_SELECTIONSTYLE,
+    CLSID_TF_CategoryMgr, IEnumTfDisplayAttributeInfo, ITfCategoryMgr, ITfComposition,
+    ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition,
+    ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
+    ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl, ITfInputScope, ITfInsertAtSelection,
+    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemMgr,
+    ITfRange, ITfSource, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
+    ITfTextInputProcessor_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
+    InputScope, GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, IS_PASSWORD, TF_AE_NONE, TF_ANCHOR_END,
+    TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE, TF_ES_READ,
+    TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_NOQUERY, TF_INVALID_COOKIE, TF_SELECTION,
+    TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, KillTimer, PostMessageW,
-    SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, HWND_MESSAGE, KBDLLHOOKSTRUCT,
-    WH_KEYBOARD_LL, WM_ACTIVATEAPP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_TIMER,
+    KillTimer, PostMessageW, SetTimer, HWND_MESSAGE, WM_ACTIVATEAPP, WM_QUIT, WM_TIMER,
 };
+
+use crate::display_attr::{EnumDisplayAttr, InputDisplayAttr};
+use crate::lang_bar::{LangBarButton, LangBarInner};
+use crate::GUID_DISPLAY_ATTR_INPUT;
 
 /// 进程级：配置、引擎、翻译器、统计（DLL 在每个宿主进程里各一份，和 fcitx5 插件一样）。
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new(crate::paths::layout()));
@@ -50,9 +56,9 @@ pub fn runtime() -> &'static Runtime {
 }
 
 thread_local! {
-    /// 当前 TSF 线程的文本服务；消息-only 窗口用它转发布局。
+    /// 当前 TSF 线程的文本服务；消息-only 窗口用它转发定时器和任务栏动作。
     static SERVICE: RefCell<Option<Rc<State>>> = const { RefCell::new(None) };
-    /// 定时器回调要拿到当前输入法对象（同一个 TSF 线程）
+    /// 定时器回调要拿到当前输入法对象（同一个 TSF 线程）。
     static VOICE_STATE: RefCell<Option<Rc<State>>> = const { RefCell::new(None) };
 }
 
@@ -61,6 +67,12 @@ pub struct State {
     keystroke: RefCell<Option<ITfKeystrokeMgr>>,
     tid: Cell<u32>,
     sink: RefCell<Option<ITfKeyEventSink>>,
+    thread_mgr_sink_cookie: Cell<u32>,
+    lang_bar_mgr: RefCell<Option<ITfLangBarItemMgr>>,
+    lang_bar_item: RefCell<Option<ITfLangBarItem>>,
+    lang_bar_inner: RefCell<Option<Rc<LangBarInner>>>,
+    display_attr_atom: Cell<u32>,
+    seen_config_gen: Cell<u64>,
     input: RefCell<Option<Input>>,
     /// 正在组合的（编辑区）文本，按输入框（ITfContext 指针）分开
     compositions: RefCell<HashMap<isize, ITfComposition>>,
@@ -68,17 +80,15 @@ pub struct State {
     composition_sinks: RefCell<HashMap<isize, ITfCompositionSink>>,
     /// 语音输入（第一次按语音键时建）
     voice: RefCell<Option<Voice>>,
-    /// 最近一次按键时的输入框（语音结果要上屏到这里）
+    /// 最近一次按键/聚焦时的输入框（语音结果和任务栏切换要上屏/作用于这里）
     last_context: RefCell<Option<ITfContext>>,
     /// 最近一次拿到的光标矩形（语音提示用）
     last_caret: Cell<RECT>,
     /// 候选窗口现在显示的是不是语音提示
     hint_shown: Cell<bool>,
-    /// 全局语音热键钩子（WH_KEYBOARD_LL）；0 表示没装
-    hook: Cell<isize>,
     /// 当前输入框是不是密码框（探测结果，下一次按键用）
     password: Cell<bool>,
-    /// message-only 窗口；TSF 回调、低级键盘钩子和定时器都投递到它
+    /// message-only 窗口；TSF 回调、定时器和任务栏按钮都投递到它
     message_window: Cell<HWND>,
     /// 当前正在等 wake_after_ms 的输入框
     active_context: RefCell<Option<ITfContext>>,
@@ -92,6 +102,12 @@ impl State {
             keystroke: RefCell::new(None),
             tid: Cell::new(0),
             sink: RefCell::new(None),
+            thread_mgr_sink_cookie: Cell::new(TF_INVALID_COOKIE),
+            lang_bar_mgr: RefCell::new(None),
+            lang_bar_item: RefCell::new(None),
+            lang_bar_inner: RefCell::new(None),
+            display_attr_atom: Cell::new(0),
+            seen_config_gen: Cell::new(runtime().config_generation()),
             input: RefCell::new(None),
             compositions: RefCell::new(HashMap::new()),
             composition_sinks: RefCell::new(HashMap::new()),
@@ -99,7 +115,6 @@ impl State {
             last_context: RefCell::new(None),
             last_caret: Cell::new(RECT::default()),
             hint_shown: Cell::new(false),
-            hook: Cell::new(0),
             password: Cell::new(false),
             message_window: Cell::new(HWND::default()),
             active_context: RefCell::new(None),
@@ -156,113 +171,13 @@ impl State {
             }
         }
     }
-}
 
-const WM_ARCHTYPE_VOICE: u32 = 0x8000 + 1;
-const WM_ARCHTYPE_HOOK: u32 = 0x8000 + 3;
-const TIMER_VOICE: usize = 1;
-const TIMER_WAKE: usize = 2;
-const VOICE_TIMER_MS: u32 = 50;
-
-fn now_ms() -> u64 {
-    unsafe { GetTickCount64() }
-}
-
-fn context_key(context: &ITfContext) -> isize {
-    Interface::as_raw(context) as isize
-}
-
-unsafe extern "system" fn message_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_TIMER => {
-            if let Some(state) = SERVICE.with(|slot| slot.borrow().clone()) {
-                match wparam.0 {
-                    TIMER_VOICE => voice_timer(hwnd, msg, wparam.0, 0),
-                    TIMER_WAKE => tick_context(&state),
-                    _ => {}
-                }
-            }
-            LRESULT(0)
+    fn sync_lang_bar_mode(&self, mode: Mode) {
+        if let Some(inner) = self.lang_bar_inner.borrow().as_ref() {
+            inner.set_mode(mode);
         }
-        WM_ARCHTYPE_VOICE => {
-            if let Some(state) = SERVICE.with(|slot| slot.borrow().clone()) {
-                if state.tid.get() as usize == wparam.0 {
-                    voice_timer(hwnd, msg, 0, 0);
-                }
-            }
-            LRESULT(0)
-        }
-        WM_ARCHTYPE_HOOK => {
-            if wparam.0 == 0 {
-                return LRESULT(0);
-            }
-            if let Some(state) = SERVICE.with(|slot| slot.borrow().clone()) {
-                let down = lparam.0 & 1 != 0;
-                let voice = state.voice.borrow();
-                let Some(voice) = voice.as_ref() else {
-                    return LRESULT(0);
-                };
-                if down {
-                    voice.key_down();
-                } else {
-                    voice.key_up();
-                }
-                state.trigger_voice_poll();
-            }
-            LRESULT(0)
-        }
-        WM_ACTIVATEAPP => {
-            if let Some(state) = SERVICE.with(|slot| slot.borrow().clone()) {
-                if wparam.0 == 0 {
-                    crate::candidate_window::hide();
-                    state.clear_compositions();
-                }
-            }
-            LRESULT(0)
-        }
-        WM_QUIT => LRESULT(0),
-        _ => windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-}
 
-fn create_message_window() -> HWND {
-    unsafe {
-        let Ok(instance) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR::null())
-        else {
-            return HWND::default();
-        };
-        let name = windows::core::w!("ArchTypeTSFMessages");
-        let class = windows::Win32::UI::WindowsAndMessaging::WNDCLASSW {
-            lpfnWndProc: Some(message_wndproc),
-            hInstance: windows::Win32::Foundation::HINSTANCE(instance.0),
-            lpszClassName: name,
-            ..Default::default()
-        };
-        let _ = windows::Win32::UI::WindowsAndMessaging::RegisterClassW(&class);
-        windows::Win32::UI::WindowsAndMessaging::CreateWindowExW(
-            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE::default(),
-            name,
-            w!("ArchType TSF"),
-            windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE::default(),
-            0,
-            0,
-            0,
-            0,
-            HWND_MESSAGE,
-            None,
-            windows::Win32::Foundation::HINSTANCE(instance.0),
-            None,
-        )
-        .unwrap_or_default()
-    }
-}
-
-impl State {
     fn clear_compositions(self: Rc<Self>) {
         let keys: Vec<isize> = self.compositions.borrow().keys().copied().collect();
         for key in keys {
@@ -289,6 +204,142 @@ impl State {
                 None,
             );
         }
+    }
+}
+
+const WM_ARCHTYPE_VOICE: u32 = 0x8000 + 1;
+const WM_ARCHTYPE_TOGGLE_MODE: u32 = 0x8000 + 2;
+const TIMER_VOICE: usize = 1;
+const TIMER_WAKE: usize = 2;
+const VOICE_TIMER_MS: u32 = 50;
+
+fn now_ms() -> u64 {
+    unsafe { GetTickCount64() }
+}
+
+fn context_key(context: &ITfContext) -> isize {
+    Interface::as_raw(context) as isize
+}
+
+unsafe extern "system" fn message_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    catch_unwind(AssertUnwindSafe(|| match msg {
+        WM_TIMER => {
+            if let Some(state) = SERVICE.with(|slot| slot.borrow().clone()) {
+                match wparam.0 {
+                    TIMER_VOICE => voice_timer(hwnd, msg, wparam.0, 0),
+                    TIMER_WAKE => tick_context(&state),
+                    _ => {}
+                }
+            }
+            LRESULT(0)
+        }
+        WM_ARCHTYPE_VOICE => {
+            if let Some(state) = SERVICE.with(|slot| slot.borrow().clone()) {
+                if state.tid.get() as usize == wparam.0 {
+                    voice_timer(hwnd, msg, 0, 0);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_ARCHTYPE_TOGGLE_MODE => {
+            if let Some(state) = SERVICE.with(|slot| slot.borrow().clone()) {
+                toggle_mode_from_ui(&state);
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATEAPP => {
+            if let Some(state) = SERVICE.with(|slot| slot.borrow().clone()) {
+                if wparam.0 == 0 {
+                    crate::candidate_window::hide();
+                    crate::candidate_window::hide_mode_toast();
+                    state.clear_compositions();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_QUIT => LRESULT(0),
+        _ => windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam),
+    }))
+    .unwrap_or(LRESULT(0))
+}
+
+fn create_message_window() -> HWND {
+    unsafe {
+        let instance = crate::dll_hinstance();
+        let name = windows::core::w!("ArchTypeTSFMessages");
+        let class = windows::Win32::UI::WindowsAndMessaging::WNDCLASSW {
+            lpfnWndProc: Some(message_wndproc),
+            hInstance: instance,
+            lpszClassName: name,
+            ..Default::default()
+        };
+        let _ = windows::Win32::UI::WindowsAndMessaging::RegisterClassW(&class);
+        windows::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE::default(),
+            name,
+            w!("ArchType TSF"),
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE::default(),
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            None,
+            instance,
+            None,
+        )
+        .unwrap_or_default()
+    }
+}
+
+fn toggle_mode_from_ui(state: &Rc<State>) {
+    ensure_input(state);
+    let target = {
+        let input = state.input.borrow();
+        match input.as_ref().map(Input::mode) {
+            Some(Mode::Chinese) => Mode::English,
+            _ => Mode::Chinese,
+        }
+    };
+    let (frame, page) = {
+        let mut input = state.input.borrow_mut();
+        let Some(input) = input.as_mut() else {
+            return;
+        };
+        let frame = input.set_mode(target);
+        let config = input.config().clone();
+        let page = page_from_frame(&frame, input.shown(), &config);
+        (frame, page)
+    };
+    state.sync_lang_bar_mode(frame.mode);
+    let context = state
+        .active_context
+        .borrow()
+        .clone()
+        .or_else(|| state.last_context.borrow().clone());
+    if let Some(context) = context {
+        if frame.wake_after_ms > 0 {
+            state.schedule(&context, frame.wake_after_ms);
+        } else {
+            state.cancel_wake();
+        }
+        let page = (!page.is_empty()).then_some(page);
+        apply_frame(
+            &context,
+            state.tid.get(),
+            Rc::clone(state),
+            context_key(&context),
+            &frame,
+            page,
+        );
+    } else if frame.mode_changed {
+        let toast = mode_label(frame.mode);
+        crate::candidate_window::show_mode_toast(toast, fallback_caret_rect(state));
     }
 }
 
@@ -324,6 +375,7 @@ fn tick_context(state: &Rc<State>) {
         let page = page_from_frame(&frame, input.shown(), &config);
         (frame, page)
     };
+    state.sync_lang_bar_mode(frame.mode);
     if frame.wake_after_ms > 0 {
         state.schedule(&context, frame.wake_after_ms);
     }
@@ -338,8 +390,12 @@ fn tick_context(state: &Rc<State>) {
     );
 }
 
-/// 文本服务本体：只管激活/停用；键事件由单独的 [`KeySink`] 接（便于 Advise/Unadvise）。
-#[implement(ITfTextInputProcessorEx)]
+/// 文本服务本体：实现 `ITfTextInputProcessorEx`、`ITfDisplayAttributeProvider` 和 `ITfThreadMgrEventSink`。
+#[implement(
+    ITfTextInputProcessorEx,
+    ITfDisplayAttributeProvider,
+    ITfThreadMgrEventSink
+)]
 pub struct TextService {
     state: Rc<State>,
 }
@@ -358,6 +414,15 @@ impl TextService {
         *self.state.thread_mgr.borrow_mut() = Some(thread_mgr.clone());
         self.state.tid.set(tid);
 
+        // 注册预编辑下划线属性 GUID → TfGuidAtom
+        if let Ok(cat_mgr) = unsafe {
+            CoCreateInstance::<_, ITfCategoryMgr>(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)
+        } {
+            if let Ok(atom) = unsafe { cat_mgr.RegisterGUID(&GUID_DISPLAY_ATTR_INPUT) } {
+                self.state.display_attr_atom.set(atom);
+            }
+        }
+
         let keystroke: ITfKeystrokeMgr = thread_mgr.cast()?;
         let sink: ITfKeyEventSink = KeySink {
             state: Rc::clone(&self.state),
@@ -368,45 +433,101 @@ impl TextService {
         }
         *self.state.keystroke.borrow_mut() = Some(keystroke);
         *self.state.sink.borrow_mut() = Some(sink);
-        // 同线程 message-only 窗口：定时器、低级键盘钩子和 TSF 回调都转到这里，
-        // 不在系统回调里直接改 Input / COM 对象。
-        let hwnd = self.state.message_window.get();
+
+        // 监听焦点切换（ITfThreadMgrEventSink），切走输入框时清理组合与隐藏候选窗
+        if let Ok(source) = thread_mgr.cast::<ITfSource>() {
+            let focus_sink: ITfThreadMgrEventSink = ThreadFocusSink {
+                state: Rc::clone(&self.state),
+            }
+            .into();
+            if let Ok(cookie) =
+                unsafe { source.AdviseSink(&ITfThreadMgrEventSink::IID, &focus_sink) }
+            {
+                self.state.thread_mgr_sink_cookie.set(cookie);
+            }
+        }
+
+        // 同线程 message-only 窗口：定时器和任务栏按钮动作都转到这里
+        let mut hwnd = self.state.message_window.get();
         if hwnd.is_invalid() {
-            let hwnd = create_message_window();
+            hwnd = create_message_window();
             self.state.message_window.set(hwnd);
         }
         SERVICE.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&self.state)));
         VOICE_STATE.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&self.state)));
         self.state.start_voice_timer();
-        // 全局语音热键：输入法在后台时也能按。钩子只投递消息。
-        if self.state.hook.get() == 0 {
-            if let Ok(module) =
-                unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR::null()) }
-            {
-                if let Ok(hook) = unsafe {
-                    SetWindowsHookExW(
-                        WH_KEYBOARD_LL,
-                        Some(keyboard_hook),
-                        windows::Win32::Foundation::HINSTANCE(module.0),
-                        0,
-                    )
-                } {
-                    self.state.hook.set(hook.0 as isize);
-                }
+
+        // 注册任务栏 / 语言栏 `中/英/译` 图标按钮
+        if let Ok(lb_mgr) = thread_mgr.cast::<ITfLangBarItemMgr>() {
+            let inner = Rc::new(LangBarInner::new(hwnd, WM_ARCHTYPE_TOGGLE_MODE));
+            let button: windows::Win32::UI::TextServices::ITfLangBarItemButton =
+                LangBarButton::new(Rc::clone(&inner)).into();
+            let item: ITfLangBarItem = button.into();
+            if unsafe { lb_mgr.AddItem(&item) }.is_ok() {
+                *self.state.lang_bar_mgr.borrow_mut() = Some(lb_mgr);
+                *self.state.lang_bar_item.borrow_mut() = Some(item);
+                *self.state.lang_bar_inner.borrow_mut() = Some(inner);
+            }
+        } else if let Some(inner) = self.state.lang_bar_inner.borrow().as_ref() {
+            inner.set_msg_hwnd(hwnd);
+        }
+
+        // 若宿主当前已有焦点文档，顺手记下其顶层 context
+        if let Ok(doc) = unsafe { thread_mgr.GetFocus() } {
+            if let Ok(ctx) = unsafe { doc.GetTop() } {
+                self.state.last_context.borrow_mut().replace(ctx);
             }
         }
+
         Ok(())
     }
 
     fn deactivate(&self) -> Result<()> {
         let tid = self.state.tid.get();
+
+        crate::candidate_window::hide();
+        crate::candidate_window::hide_mode_toast();
+
+        if let Some(voice) = self.state.voice.borrow_mut().take() {
+            voice.cancel();
+        }
+        self.state.hint_shown.set(false);
+        if let Some(input) = self.state.input.borrow_mut().as_mut() {
+            let _ = input.reset(false);
+        }
+        self.state.compositions.borrow_mut().clear();
+        self.state.composition_sinks.borrow_mut().clear();
+        *self.state.active_context.borrow_mut() = None;
+        *self.state.last_context.borrow_mut() = None;
+
+        if let (Some(lb_mgr), Some(item)) = (
+            self.state.lang_bar_mgr.borrow_mut().take(),
+            self.state.lang_bar_item.borrow_mut().take(),
+        ) {
+            unsafe {
+                let _ = lb_mgr.RemoveItem(&item);
+            }
+        }
+        *self.state.lang_bar_inner.borrow_mut() = None;
+
         if let Some(keystroke) = self.state.keystroke.borrow_mut().take() {
             unsafe {
                 let _ = keystroke.UnadviseKeyEventSink(tid);
             }
         }
         *self.state.sink.borrow_mut() = None;
-        *self.state.thread_mgr.borrow_mut() = None;
+
+        let cookie = self.state.thread_mgr_sink_cookie.replace(TF_INVALID_COOKIE);
+        if let Some(thread_mgr) = self.state.thread_mgr.borrow_mut().take() {
+            if cookie != TF_INVALID_COOKIE {
+                if let Ok(source) = thread_mgr.cast::<ITfSource>() {
+                    unsafe {
+                        let _ = source.UnadviseSink(cookie);
+                    }
+                }
+            }
+        }
+
         let hwnd = self.state.message_window.replace(HWND::default());
         self.state.wake_deadline_ms.set(0);
         if !hwnd.is_invalid() {
@@ -418,13 +539,8 @@ impl TextService {
         }
         SERVICE.with(|slot| *slot.borrow_mut() = None);
         VOICE_STATE.with(|slot| *slot.borrow_mut() = None);
-        let hook = self.state.hook.replace(0);
-        if hook != 0 {
-            unsafe {
-                let _ = UnhookWindowsHookEx(HHOOK(hook as *mut std::ffi::c_void));
-            }
-        }
-        // 切走应用时把学到的词和统计异步落盘（不阻塞宿主，别用 save_wait）
+
+        // 切走输入法时把学到的词和统计异步落盘（不阻塞宿主，别用 save_wait）
         let runtime = runtime();
         if let Some(engine) = runtime.engine() {
             let engine = engine.get();
@@ -439,17 +555,137 @@ impl TextService {
 
 impl ITfTextInputProcessor_Impl for TextService_Impl {
     fn Activate(&self, ptim: Option<&ITfThreadMgr>, tid: u32) -> Result<()> {
-        self.this.activate(ptim, tid)
+        catch_unwind(AssertUnwindSafe(|| self.this.activate(ptim, tid)))
+            .unwrap_or_else(|_| Err(E_FAIL.into()))
     }
 
     fn Deactivate(&self) -> Result<()> {
-        self.this.deactivate()
+        catch_unwind(AssertUnwindSafe(|| self.this.deactivate()))
+            .unwrap_or_else(|_| Err(E_FAIL.into()))
     }
 }
 
 impl ITfTextInputProcessorEx_Impl for TextService_Impl {
     fn ActivateEx(&self, ptim: Option<&ITfThreadMgr>, tid: u32, _flags: u32) -> Result<()> {
-        self.this.activate(ptim, tid)
+        catch_unwind(AssertUnwindSafe(|| self.this.activate(ptim, tid)))
+            .unwrap_or_else(|_| Err(E_FAIL.into()))
+    }
+}
+
+impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
+    fn EnumDisplayAttributeInfo(&self) -> Result<IEnumTfDisplayAttributeInfo> {
+        catch_unwind(AssertUnwindSafe(|| Ok(EnumDisplayAttr::new().into())))
+            .unwrap_or_else(|_| Err(E_FAIL.into()))
+    }
+
+    fn GetDisplayAttributeInfo(&self, guid: *const GUID) -> Result<ITfDisplayAttributeInfo> {
+        catch_unwind(AssertUnwindSafe(|| {
+            if guid.is_null() {
+                return Err(E_INVALIDARG.into());
+            }
+            if unsafe { *guid } == GUID_DISPLAY_ATTR_INPUT {
+                Ok(InputDisplayAttr.into())
+            } else {
+                Err(E_INVALIDARG.into())
+            }
+        }))
+        .unwrap_or_else(|_| Err(E_FAIL.into()))
+    }
+}
+
+impl ITfThreadMgrEventSink_Impl for TextService_Impl {
+    fn OnInitDocumentMgr(&self, _pdim: Option<&ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnUninitDocumentMgr(&self, _pdim: Option<&ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnSetFocus(
+        &self,
+        pdimfocus: Option<&ITfDocumentMgr>,
+        pdimprevfocus: Option<&ITfDocumentMgr>,
+    ) -> Result<()> {
+        catch_unwind(AssertUnwindSafe(|| {
+            handle_focus_change(&self.this.state, pdimfocus, pdimprevfocus);
+            Ok(())
+        }))
+        .unwrap_or_else(|_| Err(E_FAIL.into()))
+    }
+
+    fn OnPushContext(&self, _pic: Option<&ITfContext>) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnPopContext(&self, _pic: Option<&ITfContext>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// 独立的 `ITfThreadMgrEventSink` COM 接收器，避免 `TextService` 与 `ITfThreadMgr` 形成引用环。
+#[implement(ITfThreadMgrEventSink)]
+struct ThreadFocusSink {
+    state: Rc<State>,
+}
+
+impl ITfThreadMgrEventSink_Impl for ThreadFocusSink_Impl {
+    fn OnInitDocumentMgr(&self, _pdim: Option<&ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnUninitDocumentMgr(&self, _pdim: Option<&ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnSetFocus(
+        &self,
+        pdimfocus: Option<&ITfDocumentMgr>,
+        pdimprevfocus: Option<&ITfDocumentMgr>,
+    ) -> Result<()> {
+        catch_unwind(AssertUnwindSafe(|| {
+            handle_focus_change(&self.this.state, pdimfocus, pdimprevfocus);
+            Ok(())
+        }))
+        .unwrap_or_else(|_| Err(E_FAIL.into()))
+    }
+
+    fn OnPushContext(&self, _pic: Option<&ITfContext>) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnPopContext(&self, _pic: Option<&ITfContext>) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn handle_focus_change(
+    state: &Rc<State>,
+    focus: Option<&ITfDocumentMgr>,
+    _prev: Option<&ITfDocumentMgr>,
+) {
+    crate::candidate_window::hide();
+    crate::candidate_window::hide_mode_toast();
+    state.cancel_wake();
+    state.hint_shown.set(false);
+
+    // 切走原输入框时清理挂起组合，避免候选残留或旧组合串到新输入框
+    if !state.compositions.borrow().is_empty() {
+        Rc::clone(state).clear_compositions();
+    } else if let Some(input) = state.input.borrow_mut().as_mut() {
+        if input.composing() {
+            let _ = input.reset(false);
+        }
+    }
+
+    match focus.and_then(|doc| unsafe { doc.GetTop().ok() }) {
+        Some(ctx) => {
+            state.last_context.borrow_mut().replace(ctx.clone());
+            state.active_context.borrow_mut().replace(ctx);
+        }
+        None => {
+            *state.active_context.borrow_mut() = None;
+        }
     }
 }
 
@@ -460,17 +696,10 @@ struct KeySink {
 }
 
 impl KeySink {
-    fn handle(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
-        let Some(pic) = pic else {
-            return Ok(FALSE);
-        };
-        if runtime().engine().is_none() {
-            return Ok(FALSE);
-        }
-        self.state.active_context.borrow_mut().replace(pic.clone());
-        cancel_voice_hint(&self.state);
-        // 设置窗口改了 archtype.conf：输入法这边跟着重读（不用重启宿主）
-        if let Some(config) = runtime().reload_config_if_changed() {
+    fn sync_config_if_needed(&self) {
+        let mut seen = self.state.seen_config_gen.get();
+        if let Some(config) = runtime().sync_config(&mut seen) {
+            self.state.seen_config_gen.set(seen);
             let available =
                 archtype_shell::translate::translate_available(&config, &runtime().layout);
             if let Some(input) = self.state.input.borrow_mut().as_mut() {
@@ -480,48 +709,181 @@ impl KeySink {
             }
             crate::candidate_window::hide();
         }
-        let vk = (wparam.0 & 0xffff) as u16;
-        if let Some(symbol) = shift_keysym(vk) {
-            let key = archtype_shell::input::make_key(
-                symbol,
-                0,
-                false,
-                None,
-                None,
-                0,
-                ((lparam.0 >> 16) & 0xff) as u32,
-                lparam.0 & (1 << 30) != 0,
-                now_ms(),
-            );
-            if let Some(input) = self.state.input.borrow_mut().as_mut() {
-                let frame = input.key(&key);
-                self.state.schedule(pic, frame.wake_after_ms);
+    }
+
+    fn test_key_down(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> bool {
+        if pic.is_none() || runtime().engine().is_none() {
+            return false;
+        }
+        let vk = resolve_vk((wparam.0 & 0xffff) as u16, lparam);
+        let mods = current_modifiers();
+
+        // Win+* 全部放行给系统（Win+Space / Win+V / Win+D 等绝不拦截）
+        if mods.contains(Modifiers::SUPER) {
+            return false;
+        }
+
+        let config = runtime().config();
+        // 语音键放行给 OnKeyDown
+        if config.voice {
+            if let Some(voice_key) = VoiceKey::parse(&config.voice_key) {
+                if vk == voice_key.vk {
+                    return true;
+                }
             }
+        }
+
+        // Shift 单击/双击切换中英（无论中英文模式都要观察 Shift）
+        if shift_keysym(vk).is_some() {
+            return true;
+        }
+
+        let (composing, mode) = {
+            let input = self.state.input.borrow();
+            match input.as_ref() {
+                Some(input) => (input.composing(), input.mode()),
+                None => (false, Mode::Chinese),
+            }
+        };
+
+        // 组合中时除了 Win+* 以外都交给 OnKeyDown 决定（避免应用在组合中途挪走光标）
+        if composing {
+            return true;
+        }
+
+        // 非组合态下检查是否命中 ArchType 自己的快捷键（切换中英、表情、翻译）
+        let is_app_shortcut = matches_archtype_shortcut(&config, vk, mods);
+        if is_app_shortcut {
+            return true;
+        }
+
+        // 非组合态下的 Ctrl+* / Alt+*（如 Ctrl+C、Ctrl+V、Alt+F4）直接放行给宿主，绝不吃键
+        if mods.contains(Modifiers::CTRL) || mods.contains(Modifiers::ALT) {
+            return false;
+        }
+
+        // 英文模式下普通按键全部直接放行
+        if mode == Mode::English {
+            return false;
+        }
+
+        // 非组合态下的纯功能键/导航键/修饰键直接放行
+        !is_passthrough_vk_when_idle(vk)
+    }
+
+    fn test_key_up(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> bool {
+        if pic.is_none() || runtime().engine().is_none() {
+            return false;
+        }
+        let vk = resolve_vk((wparam.0 & 0xffff) as u16, lparam);
+        if shift_keysym(vk).is_some() {
+            return true;
+        }
+        let config = runtime().config();
+        if config.voice {
+            if let Some(voice_key) = VoiceKey::parse(&config.voice_key) {
+                if vk == voice_key.vk {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn handle_down(
+        &self,
+        pic: Option<&ITfContext>,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Result<BOOL> {
+        let Some(pic) = pic else {
+            return Ok(FALSE);
+        };
+        if runtime().engine().is_none() {
             return Ok(FALSE);
         }
-        // 密码框：探测一次（同步 edit session），这次按键不学习、不进统计
-        let sensitive = probe_password(pic, &self.state);
-        // 自动重复不算按键统计
-        if lparam.0 & (1 << 30) == 0 {
-            runtime().stats().record_key(vk, sensitive);
-        }
+        self.state.active_context.borrow_mut().replace(pic.clone());
+        self.state.last_context.borrow_mut().replace(pic.clone());
+        cancel_voice_hint(&self.state);
+        self.sync_config_if_needed();
+
+        let vk = resolve_vk((wparam.0 & 0xffff) as u16, lparam);
+        let repeat = lparam.0 & (1 << 30) != 0;
+        let scan = ((lparam.0 >> 16) & 0xff) as u32;
+
         // 语音键：按下即开始录，和 macOS / fcitx5 插件一致（只在输入法激活时）
         let config = runtime().config();
         if config.voice {
             if let Some(voice_key) = VoiceKey::parse(&config.voice_key) {
                 if vk == voice_key.vk {
-                    ensure_voice(&self.state);
-                    if let Some(voice) = self.state.voice.borrow().as_ref() {
-                        voice.key_down();
+                    if !repeat {
+                        ensure_voice(&self.state);
+                        if let Some(voice) = self.state.voice.borrow().as_ref() {
+                            voice.key_down();
+                        }
+                        self.state.trigger_voice_poll();
                     }
-                    self.state.last_context.borrow_mut().replace(pic.clone());
-                    self.state.active_context.borrow_mut().replace(pic.clone());
-                    self.state.trigger_voice_poll();
                     return Ok(TRUE);
                 }
             }
         }
+
+        // 先确保会话已建立，再处理 Shift（避免应用启动后第一次按 Shift 无效）
         ensure_input(&self.state);
+
+        if let Some(symbol) = shift_keysym(vk) {
+            let mods = current_modifiers();
+            let (frame, page) = {
+                let mut input = self.state.input.borrow_mut();
+                let Some(input) = input.as_mut() else {
+                    return Ok(FALSE);
+                };
+                let key = archtype_shell::input::make_key(
+                    symbol,
+                    mods.0,
+                    false,
+                    None,
+                    None,
+                    0,
+                    if repeat { 0 } else { scan },
+                    repeat,
+                    now_ms(),
+                );
+                let frame = input.key(&key);
+                let config = input.config().clone();
+                let page = page_from_frame(&frame, input.shown(), &config);
+                (frame, page)
+            };
+            self.state.sync_lang_bar_mode(frame.mode);
+            if frame.wake_after_ms > 0 {
+                self.state.schedule(pic, frame.wake_after_ms);
+            } else {
+                self.state.cancel_wake();
+            }
+            if frame.commit.is_some()
+                || frame.mode_changed
+                || !frame.preedit.is_empty()
+                || !page.is_empty()
+            {
+                apply_frame(
+                    pic,
+                    self.state.tid.get(),
+                    Rc::clone(&self.state),
+                    context_key(pic),
+                    &frame,
+                    (!page.is_empty()).then_some(page),
+                );
+            }
+            return Ok(FALSE);
+        }
+
+        // 密码框：探测一次（同步 edit session），这次按键不学习、不进统计
+        let sensitive = probe_password(pic, &self.state);
+        // 自动重复不算按键统计
+        if !repeat {
+            runtime().stats().record_key(vk, sensitive);
+        }
+
         let characters = key_characters(vk, lparam);
         let Some(translated) = translate_key_down(vk, characters.as_deref(), current_modifiers())
         else {
@@ -539,8 +901,6 @@ impl KeySink {
             let Some(input) = input.as_mut() else {
                 return Ok(FALSE);
             };
-            let repeat = lparam.0 & (1 << 30) != 0;
-            let scan = ((lparam.0 >> 16) & 0xff) as u32;
             let mut key = archtype_shell::input::make_key(
                 translated.keysym,
                 translated.modifiers.0,
@@ -575,6 +935,7 @@ impl KeySink {
             let page = page_from_frame(&frame, input.shown(), &config);
             (frame, page)
         };
+        self.state.sync_lang_bar_mode(frame.mode);
         if frame.wake_after_ms > 0 {
             self.state.schedule(pic, frame.wake_after_ms);
         } else {
@@ -591,37 +952,9 @@ impl KeySink {
         );
         Ok(BOOL::from(frame.handled))
     }
-}
 
-impl ITfKeyEventSink_Impl for KeySink_Impl {
-    fn OnSetFocus(&self, _foreground: BOOL) -> Result<()> {
-        Ok(())
-    }
-
-    fn OnTestKeyDown(
-        &self,
-        pic: Option<&ITfContext>,
-        _wparam: WPARAM,
-        _lparam: LPARAM,
-    ) -> Result<BOOL> {
-        Ok(BOOL::from(pic.is_some() && runtime().engine().is_some()))
-    }
-
-    fn OnTestKeyUp(
-        &self,
-        _pic: Option<&ITfContext>,
-        _wparam: WPARAM,
-        _lparam: LPARAM,
-    ) -> Result<BOOL> {
-        Ok(FALSE)
-    }
-
-    fn OnKeyDown(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
-        self.this.handle(pic, wparam, lparam)
-    }
-
-    fn OnKeyUp(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
-        let vk = (wparam.0 & 0xffff) as u16;
+    fn handle_up(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        let vk = resolve_vk((wparam.0 & 0xffff) as u16, lparam);
         let config = runtime().config();
         if config.voice {
             if let Some(voice_key) = VoiceKey::parse(&config.voice_key) {
@@ -629,6 +962,7 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
                     if let Some(voice) = self.state.voice.borrow().as_ref() {
                         voice.key_up();
                     }
+                    self.state.trigger_voice_poll();
                     return Ok(TRUE);
                 }
             }
@@ -639,24 +973,94 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
         let Some(symbol) = shift_keysym(vk) else {
             return Ok(FALSE);
         };
-        let key = archtype_shell::input::make_key(
-            symbol,
-            0,
-            true,
-            None,
-            None,
-            0,
-            ((lparam.0 >> 16) & 0xff) as u32,
-            false,
-            now_ms(),
-        );
-        if let Some(input) = self.state.input.borrow_mut().as_mut() {
+        ensure_input(&self.state);
+        let mods = current_modifiers();
+        let (frame, page) = {
+            let mut input = self.state.input.borrow_mut();
+            let Some(input) = input.as_mut() else {
+                return Ok(FALSE);
+            };
+            let key = archtype_shell::input::make_key(
+                symbol,
+                mods.0,
+                true,
+                None,
+                None,
+                0,
+                ((lparam.0 >> 16) & 0xff) as u32,
+                false,
+                now_ms(),
+            );
             let frame = input.key(&key);
-            if frame.handled {
-                self.state.schedule(pic, frame.wake_after_ms);
-            }
+            let config = input.config().clone();
+            let page = page_from_frame(&frame, input.shown(), &config);
+            (frame, page)
+        };
+        self.state.sync_lang_bar_mode(frame.mode);
+        if frame.wake_after_ms > 0 {
+            self.state.schedule(pic, frame.wake_after_ms);
+        } else {
+            self.state.cancel_wake();
+        }
+        if frame.handled
+            || frame.mode_changed
+            || frame.commit.is_some()
+            || !self.state.compositions.borrow().is_empty()
+        {
+            apply_frame(
+                pic,
+                self.state.tid.get(),
+                Rc::clone(&self.state),
+                context_key(pic),
+                &frame,
+                (!page.is_empty()).then_some(page),
+            );
         }
         Ok(FALSE)
+    }
+}
+
+impl ITfKeyEventSink_Impl for KeySink_Impl {
+    fn OnSetFocus(&self, _foreground: BOOL) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnTestKeyDown(
+        &self,
+        pic: Option<&ITfContext>,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Result<BOOL> {
+        catch_unwind(AssertUnwindSafe(|| {
+            Ok(BOOL::from(self.this.test_key_down(pic, wparam, lparam)))
+        }))
+        .unwrap_or(Ok(FALSE))
+    }
+
+    fn OnTestKeyUp(
+        &self,
+        pic: Option<&ITfContext>,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Result<BOOL> {
+        catch_unwind(AssertUnwindSafe(|| {
+            Ok(BOOL::from(self.this.test_key_up(pic, wparam, lparam)))
+        }))
+        .unwrap_or(Ok(FALSE))
+    }
+
+    fn OnKeyDown(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        catch_unwind(AssertUnwindSafe(|| {
+            self.this.handle_down(pic, wparam, lparam)
+        }))
+        .unwrap_or(Ok(FALSE))
+    }
+
+    fn OnKeyUp(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        catch_unwind(AssertUnwindSafe(|| {
+            self.this.handle_up(pic, wparam, lparam)
+        }))
+        .unwrap_or(Ok(FALSE))
     }
 
     fn OnPreservedKey(
@@ -676,12 +1080,17 @@ fn ensure_input(state: &State) {
     let Some(engine) = runtime.engine() else {
         return;
     };
-    let input = Input::attach(
+    let config = runtime.config();
+    state.seen_config_gen.set(runtime.config_generation());
+    let mut input = Input::attach(
         engine,
         Some(runtime.translator()),
         runtime.layout.clone(),
-        runtime.config(),
+        config.clone(),
     );
+    let available = archtype_shell::translate::translate_available(&config, &runtime.layout);
+    let _ = input.apply_config(&config, available, false);
+    state.sync_lang_bar_mode(input.mode());
     *state.input.borrow_mut() = Some(input);
 }
 
@@ -698,6 +1107,14 @@ fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
+fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Chinese => "中",
+        Mode::English => "英",
+        Mode::Translate => "译",
+    }
+}
+
 /// 把一帧排到 TSF 的 edit session 里执行（TSF 只允许在 edit session 里改文本）。
 fn apply_frame(
     context: &ITfContext,
@@ -708,14 +1125,26 @@ fn apply_frame(
     page: Option<Page>,
 ) {
     let kind = if let Some(commit) = &frame.commit {
-        if commit.is_empty() {
-            return;
+        if commit.is_empty() && frame.cursor_delta == 0 && !frame.delete_next {
+            if !frame.preedit.is_empty() {
+                let mut boundary = frame.preedit_cursor.min(frame.preedit.len());
+                while boundary > 0 && !frame.preedit.is_char_boundary(boundary) {
+                    boundary -= 1;
+                }
+                EditKind::Preedit(
+                    frame.preedit.encode_utf16().collect(),
+                    utf16_len(&frame.preedit[..boundary]),
+                )
+            } else {
+                EditKind::Cancel
+            }
+        } else {
+            EditKind::Commit(
+                commit.encode_utf16().collect(),
+                frame.cursor_delta,
+                frame.delete_next,
+            )
         }
-        EditKind::Commit(
-            commit.encode_utf16().collect(),
-            frame.cursor_delta,
-            frame.delete_next,
-        )
     } else if !frame.preedit.is_empty() {
         let mut boundary = frame.preedit_cursor.min(frame.preedit.len());
         while boundary > 0 && !frame.preedit.is_char_boundary(boundary) {
@@ -728,11 +1157,9 @@ fn apply_frame(
     } else {
         EditKind::Cancel
     };
-    let mode_toast = frame.mode_changed.then(|| match frame.mode {
-        archtype_core::session::Mode::Chinese => "中".to_string(),
-        archtype_core::session::Mode::English => "英".to_string(),
-        archtype_core::session::Mode::Translate => "译".to_string(),
-    });
+    let mode_toast = frame
+        .mode_changed
+        .then(|| mode_label(frame.mode).to_string());
     let session: ITfEditSession = FrameEditSession {
         context: context.clone(),
         state,
@@ -743,9 +1170,43 @@ fn apply_frame(
         tid,
     }
     .into();
-    let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READWRITE.0);
+    // 用 ASYNCDONTCARE：文档锁空闲时同步执行，宿主暂时持锁时（Word/Electron/WPF 常见）
+    // 自动排队异步执行，不再被 TSF 直接拒掉导致吞字或丢上屏。
+    let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_ASYNCDONTCARE.0 | TF_ES_READWRITE.0);
     unsafe {
         let _ = context.RequestEditSession(tid, &session, flags);
+    }
+}
+
+/// 安全设置 TSF 选区并释放 `ManuallyDrop<Option<ITfRange>>`，防止 COM 引用泄漏。
+unsafe fn set_selection(context: &ITfContext, ec: u32, range: ITfRange) -> Result<()> {
+    let mut selection = [TF_SELECTION {
+        range: std::mem::ManuallyDrop::new(Some(range)),
+        style: TF_SELECTIONSTYLE {
+            ase: TF_AE_NONE,
+            fInterimChar: FALSE,
+        },
+    }];
+    let result = context.SetSelection(ec, &selection);
+    // SetSelection 只借用 range，不会接管所有权，必须显式释放 ManuallyDrop 里的 COM 引用
+    drop(std::mem::ManuallyDrop::take(&mut selection[0].range));
+    result
+}
+
+/// 给组合范围打上/清除预编辑下划线属性（`GUID_PROP_ATTRIBUTE`）。
+unsafe fn apply_display_attr(context: &ITfContext, ec: u32, range: &ITfRange, atom: u32) {
+    if atom == 0 {
+        return;
+    }
+    if let Ok(prop) = context.GetProperty(&GUID_PROP_ATTRIBUTE) {
+        let value = VARIANT::from(atom as i32);
+        let _ = prop.SetValue(ec, range, &value);
+    }
+}
+
+unsafe fn clear_display_attr(context: &ITfContext, ec: u32, range: &ITfRange) {
+    if let Ok(prop) = context.GetProperty(&GUID_PROP_ATTRIBUTE) {
+        let _ = prop.Clear(ec, range);
     }
 }
 
@@ -762,110 +1223,115 @@ struct FrameEditSession {
 
 impl ITfEditSession_Impl for FrameEditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
-        let this = &self.this;
-        match &this.kind {
+        catch_unwind(AssertUnwindSafe(|| self.this.run(ec))).unwrap_or_else(|_| Err(E_FAIL.into()))
+    }
+}
+
+impl FrameEditSession {
+    fn run(&self, ec: u32) -> Result<()> {
+        match &self.kind {
             EditKind::Preedit(text, caret) => {
-                let existing = this.state.compositions.borrow().get(&this.key).cloned();
+                let existing = self.state.compositions.borrow().get(&self.key).cloned();
                 let composition = match existing {
                     Some(composition) => composition,
                     None => {
                         let composition =
-                            start_composition(&this.context, &this.state, this.key, ec)?;
-                        this.state
+                            start_composition(&self.context, &self.state, self.key, ec)?;
+                        self.state
                             .compositions
                             .borrow_mut()
-                            .insert(this.key, composition.clone());
+                            .insert(self.key, composition.clone());
                         composition
                     }
                 };
                 let range = unsafe { composition.GetRange() }?;
                 unsafe {
                     range.SetText(ec, 0, text)?;
-                    range.Collapse(ec, TF_ANCHOR_END)?;
+                    apply_display_attr(
+                        &self.context,
+                        ec,
+                        &range,
+                        self.state.display_attr_atom.get(),
+                    );
+                    let caret_range = range.Clone()?;
+                    caret_range.Collapse(ec, TF_ANCHOR_END)?;
                     let mut moved = 0i32;
                     let delta = (*caret as i32 - text.len() as i32).min(0);
                     if delta != 0 {
-                        range.ShiftEnd(ec, delta, &mut moved, std::ptr::null())?;
+                        caret_range.ShiftEnd(ec, delta, &mut moved, std::ptr::null())?;
+                        caret_range.Collapse(ec, TF_ANCHOR_END)?;
                     }
-                    let selection = TF_SELECTION {
-                        range: std::mem::ManuallyDrop::new(Some(range)),
-                        style: TF_SELECTIONSTYLE {
-                            ase: TF_AE_NONE,
-                            fInterimChar: FALSE,
-                        },
-                    };
-                    this.context.SetSelection(ec, &[selection])?;
+                    set_selection(&self.context, ec, caret_range)?;
                 }
             }
             EditKind::Commit(text, delta, delete_next) => {
-                let composition = this.state.compositions.borrow_mut().remove(&this.key);
-                this.state.composition_sinks.borrow_mut().remove(&this.key);
+                let composition = self.state.compositions.borrow_mut().remove(&self.key);
+                self.state.composition_sinks.borrow_mut().remove(&self.key);
                 let selection = match composition {
                     Some(composition) => {
                         let range = unsafe { composition.GetRange() }?;
                         unsafe {
+                            clear_display_attr(&self.context, ec, &range);
                             range.SetText(ec, 0, text)?;
                             composition.EndComposition(ec)?;
                         }
                         Some(range)
                     }
                     None => unsafe {
-                        let insert: ITfInsertAtSelection = this.context.cast()?;
-                        insert.InsertTextAtSelection(ec, TF_IAS_NOQUERY, text)?;
-                        let mut fetched = [TF_SELECTION::default(); 1];
+                        if !text.is_empty() {
+                            let insert: ITfInsertAtSelection = self.context.cast()?;
+                            insert.InsertTextAtSelection(ec, TF_IAS_NOQUERY, text)?;
+                        }
+                        let mut fetched: [TF_SELECTION; 1] = std::mem::zeroed();
                         let mut count = 0u32;
-                        this.context.GetSelection(ec, 0, &mut fetched, &mut count)?;
-                        std::mem::ManuallyDrop::into_inner(fetched[0].range.clone())
+                        self.context.GetSelection(ec, 0, &mut fetched, &mut count)?;
+                        std::mem::ManuallyDrop::take(&mut fetched[0].range)
                     },
                 };
-                if *delete_next || *delta != 0 {
-                    if let Some(range) = selection {
-                        unsafe {
+                if let Some(range) = selection {
+                    unsafe {
+                        // 上屏后始终把选区折叠到末尾，避免新上屏的字保持选中高亮态
+                        range.Collapse(ec, TF_ANCHOR_END)?;
+                        if *delete_next {
                             let mut changed = 0i32;
-                            if *delete_next {
-                                range.Collapse(ec, TF_ANCHOR_END)?;
-                                let mut changed = 0i32;
-                                range.ShiftEnd(ec, 1, &mut changed, std::ptr::null())?;
-                                if changed != 0 {
-                                    range.SetText(ec, 0, &[])?;
-                                }
-                                range.Collapse(ec, TF_ANCHOR_START)?;
+                            range.ShiftEnd(ec, 1, &mut changed, std::ptr::null())?;
+                            if changed != 0 {
+                                range.SetText(ec, 0, &[])?;
                             }
-                            if *delta != 0 {
-                                range.ShiftEnd(ec, *delta, &mut changed, std::ptr::null())?;
-                            }
-                            let selection = TF_SELECTION {
-                                range: std::mem::ManuallyDrop::new(Some(range)),
-                                style: TF_SELECTIONSTYLE {
-                                    ase: TF_AE_NONE,
-                                    fInterimChar: FALSE,
-                                },
-                            };
-                            this.context.SetSelection(ec, &[selection])?;
+                            range.Collapse(ec, TF_ANCHOR_START)?;
                         }
+                        if *delta != 0 {
+                            let mut changed = 0i32;
+                            range.ShiftEnd(ec, *delta, &mut changed, std::ptr::null())?;
+                            range.Collapse(ec, TF_ANCHOR_END)?;
+                        }
+                        set_selection(&self.context, ec, range)?;
                     }
                 }
             }
             EditKind::Cancel => {
-                let composition = this.state.compositions.borrow_mut().remove(&this.key);
-                this.state.composition_sinks.borrow_mut().remove(&this.key);
+                let composition = self.state.compositions.borrow_mut().remove(&self.key);
+                self.state.composition_sinks.borrow_mut().remove(&self.key);
                 if let Some(composition) = composition {
                     let range = unsafe { composition.GetRange() }?;
                     unsafe {
+                        clear_display_attr(&self.context, ec, &range);
                         range.SetText(ec, 0, &[])?;
                         composition.EndComposition(ec)?;
+                        range.Collapse(ec, TF_ANCHOR_START)?;
+                        set_selection(&self.context, ec, range)?;
                     }
                 }
             }
         }
-        match &this.page {
+        match &self.page {
             Some(page) => {
-                let caret = caret_rect_with_fallback(&this.context, ec, &this.state);
-                this.state.last_caret.set(caret);
-                let state = Rc::clone(&this.state);
-                let context = this.context.clone();
-                let tid = this.tid;
-                let key = this.key;
+                let caret = caret_rect_with_fallback(&self.context, ec, &self.state);
+                self.state.last_caret.set(caret);
+                let state = Rc::clone(&self.state);
+                let context = self.context.clone();
+                let tid = self.tid;
+                let key = self.key;
                 let on_action: Box<dyn Fn(crate::candidate_window::CandidateAction)> =
                     Box::new(move |action| {
                         handle_candidate_action(&state, &context, tid, key, action);
@@ -874,9 +1340,9 @@ impl ITfEditSession_Impl for FrameEditSession_Impl {
             }
             None => crate::candidate_window::hide(),
         }
-        if let Some(toast) = &this.mode_toast {
-            let caret = caret_rect_with_fallback(&this.context, ec, &this.state);
-            this.state.last_caret.set(caret);
+        if let Some(toast) = &self.mode_toast {
+            let caret = caret_rect_with_fallback(&self.context, ec, &self.state);
+            self.state.last_caret.set(caret);
             crate::candidate_window::show_mode_toast(toast, caret);
         }
         Ok(())
@@ -899,7 +1365,7 @@ fn handle_candidate_action(
         let frame = match action {
             crate::candidate_window::CandidateAction::Click(index) => input.select(index),
             crate::candidate_window::CandidateAction::PrevPage => {
-                let k = archtype_shell::input::make_key(
+                let mut k = archtype_shell::input::make_key(
                     archtype_core::session::keysym::PAGE_UP,
                     0,
                     false,
@@ -908,12 +1374,13 @@ fn handle_candidate_action(
                     0,
                     0,
                     false,
-                    archtype_core::now_ms(),
+                    now_ms(),
                 );
+                k.action = KeyAction::PrevPage;
                 input.key(&k)
             }
             crate::candidate_window::CandidateAction::NextPage => {
-                let k = archtype_shell::input::make_key(
+                let mut k = archtype_shell::input::make_key(
                     archtype_core::session::keysym::PAGE_DOWN,
                     0,
                     false,
@@ -922,8 +1389,9 @@ fn handle_candidate_action(
                     0,
                     0,
                     false,
-                    archtype_core::now_ms(),
+                    now_ms(),
                 );
+                k.action = KeyAction::NextPage;
                 input.key(&k)
             }
         };
@@ -931,6 +1399,7 @@ fn handle_candidate_action(
         let page = page_from_frame(&frame, input.shown(), &config);
         (frame, page)
     };
+    state.sync_lang_bar_mode(frame.mode);
     if frame.wake_after_ms > 0 {
         state.schedule(context, frame.wake_after_ms);
     }
@@ -1023,9 +1492,8 @@ fn caret_rect(context: &ITfContext, ec: u32) -> Result<windows::Win32::Foundatio
         let mut selection: [TF_SELECTION; 1] = std::mem::zeroed();
         let mut fetched = 0u32;
         context.GetSelection(ec, 0, &mut selection, &mut fetched)?;
-        let range = std::mem::ManuallyDrop::take(&mut selection[0].range).ok_or_else(|| {
-            windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)
-        })?;
+        let range = std::mem::ManuallyDrop::take(&mut selection[0].range)
+            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
         let view = context.GetActiveView()?;
         let mut rect = windows::Win32::Foundation::RECT::default();
         let mut clipped = windows::Win32::Foundation::BOOL::default();
@@ -1042,13 +1510,11 @@ fn start_composition(
     ec: u32,
 ) -> Result<ITfComposition> {
     unsafe {
-        // 当前选区的 range 就是光标处（空选区时是插入点）
         let mut selection: [TF_SELECTION; 1] = std::mem::zeroed();
         let mut fetched = 0u32;
         context.GetSelection(ec, 0, &mut selection, &mut fetched)?;
-        let range = selection[0].range.as_ref().ok_or_else(|| {
-            windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)
-        })?;
+        let range = std::mem::ManuallyDrop::take(&mut selection[0].range)
+            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
 
         let sink: ITfCompositionSink = CompositionSink {
             state: Rc::clone(state),
@@ -1060,7 +1526,7 @@ fn start_composition(
             .borrow_mut()
             .insert(key, sink.clone());
         let context_composition: ITfContextComposition = context.cast()?;
-        context_composition.StartComposition(ec, range, &sink)
+        context_composition.StartComposition(ec, &range, &sink)
     }
 }
 
@@ -1073,19 +1539,22 @@ struct ProbePassword {
 
 impl ITfEditSession_Impl for ProbePassword_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
-        let this = &self.this;
-        unsafe {
-            let mut selection: [TF_SELECTION; 1] = std::mem::zeroed();
-            let mut fetched = 0u32;
-            this.context
-                .GetSelection(ec, 0, &mut selection, &mut fetched)?;
-            if let Some(range) = selection[0].range.as_ref() {
-                this.state
-                    .password
-                    .set(input_scope_password(&this.context, ec, range));
+        catch_unwind(AssertUnwindSafe(|| {
+            let this = &self.this;
+            unsafe {
+                let mut selection: [TF_SELECTION; 1] = std::mem::zeroed();
+                let mut fetched = 0u32;
+                this.context
+                    .GetSelection(ec, 0, &mut selection, &mut fetched)?;
+                if let Some(range) = std::mem::ManuallyDrop::take(&mut selection[0].range) {
+                    this.state
+                        .password
+                        .set(input_scope_password(&this.context, ec, &range));
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        }))
+        .unwrap_or_else(|_| Err(E_FAIL.into()))
     }
 }
 
@@ -1111,7 +1580,6 @@ unsafe fn input_scope_password(context: &ITfContext, ec: u32, range: &ITfRange) 
     let Ok(value) = property.GetValue(ec, range) else {
         return false;
     };
-    // VARIANT 是 windows-core 的不透明类型：用 TryFrom 拿 IUnknown，再 QI 到 ITfInputScope
     let Ok(unknown) = windows::core::IUnknown::try_from(&value) else {
         return false;
     };
@@ -1140,41 +1608,6 @@ fn mode_request_path() -> std::path::PathBuf {
     crate::paths::support_dir().join("mode-request")
 }
 
-/// 低级键盘钩子：只把语音键事件投递到同线程消息窗口，不在钩子里碰 Voice。
-unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 {
-        let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-        let down = wparam.0 == WM_KEYDOWN as usize || wparam.0 == WM_SYSKEYDOWN as usize;
-        let up = wparam.0 == WM_KEYUP as usize || wparam.0 == WM_SYSKEYUP as usize;
-        if down || up {
-            let config = runtime().config();
-            if config.voice {
-                if let Some(key) = VoiceKey::parse(&config.voice_key) {
-                    if info.vkCode as u16 == key.vk {
-                        SERVICE.with(|slot| {
-                            if let Some(state) = slot.borrow().as_ref() {
-                                let foreground = GetForegroundWindow();
-                                let mut process = 0u32;
-                                let tid = GetWindowThreadProcessId(foreground, Some(&mut process));
-                                let own_process = std::process::id();
-                                let background = process == own_process && tid != state.tid.get();
-                                let _ = PostMessageW(
-                                    state.message_window.get(),
-                                    WM_ARCHTYPE_HOOK,
-                                    WPARAM(if background { 1 } else { 0 }),
-                                    LPARAM(if down { 1 } else { 0 }),
-                                );
-                            }
-                        });
-                        return LRESULT(1);
-                    }
-                }
-            }
-        }
-    }
-    CallNextHookEx(None, code, wparam, lparam)
-}
-
 /// 第一次按语音键时建句柄（模型在 `%APPDATA%\ArchType\wtlocal`）。
 fn ensure_voice(state: &State) {
     if state.voice.borrow().is_some() {
@@ -1195,6 +1628,7 @@ unsafe extern "system" fn voice_timer(_hwnd: HWND, _msg: u32, _id: usize, _time:
     // 命令行 `archtype --mode zh|en|translate|toggle`：读一次请求文件就删
     if let Ok(text) = std::fs::read_to_string(mode_request_path()) {
         let _ = std::fs::remove_file(mode_request_path());
+        ensure_input(&state);
         let current = state.input.borrow().as_ref().map(|input| input.mode());
         let target = match text.trim() {
             "zh" => Some(Mode::Chinese),
@@ -1221,6 +1655,7 @@ unsafe extern "system" fn voice_timer(_hwnd: HWND, _msg: u32, _id: usize, _time:
                         None => return,
                     }
                 };
+                state.sync_lang_bar_mode(frame.mode);
                 if frame.wake_after_ms > 0 {
                     state.schedule(&context, frame.wake_after_ms);
                 }
@@ -1332,7 +1767,7 @@ fn commit_voice(state: &Rc<State>, text: &str) {
     );
 }
 
-/// 组合被 TSF 结束（用户点别处、切走）：把记着的状态清掉。
+/// 组合被 TSF 外部结束（用户点别处、切走）：清掉组合、重置输入会话并隐藏候选窗。
 #[implement(ITfCompositionSink)]
 struct CompositionSink {
     state: Rc<State>,
@@ -1345,14 +1780,55 @@ impl ITfCompositionSink_Impl for CompositionSink_Impl {
         _ec: u32,
         _composition: Option<&ITfComposition>,
     ) -> Result<()> {
-        let this = &self.this;
-        this.state.compositions.borrow_mut().remove(&this.key);
-        this.state.composition_sinks.borrow_mut().remove(&this.key);
-        Ok(())
+        catch_unwind(AssertUnwindSafe(|| {
+            let this = &self.this;
+            this.state.compositions.borrow_mut().remove(&this.key);
+            this.state.composition_sinks.borrow_mut().remove(&this.key);
+            if let Some(input) = this.state.input.borrow_mut().as_mut() {
+                let _ = input.reset(false);
+            }
+            this.state.cancel_wake();
+            crate::candidate_window::hide();
+            crate::candidate_window::hide_mode_toast();
+            Ok(())
+        }))
+        .unwrap_or_else(|_| Err(E_FAIL.into()))
     }
 }
 
-/// 当前修饰键（左右 Alt/Ctrl 都算同一个位；语音键的左右区分留给 M4 的钩子）。
+/// 把 TSF 传来的通用修饰键 VK（`VK_SHIFT`/`VK_CONTROL`/`VK_MENU`）按扫描码和扩展位还原为左右键 VK。
+fn resolve_vk(vk: u16, lparam: LPARAM) -> u16 {
+    let scan = ((lparam.0 >> 16) & 0xff) as u32;
+    let extended = (lparam.0 & (1 << 24)) != 0;
+    match vk {
+        0x10 => {
+            // VK_SHIFT → VK_LSHIFT (0xA0) / VK_RSHIFT (0xA1)
+            let mapped = unsafe { MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX) } as u16;
+            if mapped == virtual_key::LSHIFT || mapped == virtual_key::RSHIFT {
+                mapped
+            } else {
+                virtual_key::LSHIFT
+            }
+        }
+        0x11 => {
+            if extended {
+                virtual_key::RCONTROL
+            } else {
+                virtual_key::LCONTROL
+            }
+        }
+        0x12 => {
+            if extended {
+                virtual_key::RMENU
+            } else {
+                virtual_key::LMENU
+            }
+        }
+        other => other,
+    }
+}
+
+/// 当前修饰键（左右 Alt/Ctrl 都算同一个位）。
 fn current_modifiers() -> Modifiers {
     let down = |vk: i32| unsafe { GetKeyState(vk) < 0 };
     let mut modifiers = Modifiers::NONE;
@@ -1374,20 +1850,19 @@ fn current_modifiers() -> Modifiers {
     modifiers
 }
 
-/// `ToUnicodeEx` 取这次按键打出的字符（考虑 Shift 和键盘布局）。
-fn key_characters(vk: u16, _lparam: LPARAM) -> Option<String> {
+/// `ToUnicodeEx` 取这次按键打出的字符（用当前线程 HKL、原始扫描码、wFlags=0x4 不破坏死键状态）。
+fn key_characters(vk: u16, lparam: LPARAM) -> Option<String> {
     let mut state = [0u8; 256];
     let mut buf = [0u16; 8];
     unsafe {
         if GetKeyboardState(&mut state).is_err() {
             return None;
         }
-        let layout = GetKeyboardLayout(
-            SERVICE.with(|slot| slot.borrow().as_ref().map_or(0, |state| state.tid.get())),
-        );
-        let scan = MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) as u32;
-        let count = ToUnicodeEx(vk as u32, scan, &state, &mut buf, 0, layout);
-        if count < 0 {
+        let layout = GetKeyboardLayout(0);
+        let scan = ((lparam.0 >> 16) & 0xff) as u32;
+        // wFlags = 0x4 (Win10 1607+): 不改变系统死键状态
+        let count = ToUnicodeEx(u32::from(vk), scan, &state, &mut buf, 0x4, layout);
+        if count <= 0 {
             return None;
         }
         Some(String::from_utf16_lossy(&buf[..count as usize]))
@@ -1398,6 +1873,67 @@ fn shift_keysym(vk: u16) -> Option<u32> {
     match vk {
         virtual_key::LSHIFT => Some(keysym::SHIFT_L),
         virtual_key::RSHIFT => Some(keysym::SHIFT_R),
+        _ => None,
+    }
+}
+
+/// 非组合态下不需要 ArchType 干预的纯功能键、导航键和修饰键。
+fn is_passthrough_vk_when_idle(vk: u16) -> bool {
+    matches!(
+        vk,
+        0x08..=0x09 // BACK, TAB
+        | 0x0D // RETURN
+        | 0x10..=0x14 // SHIFT, CTRL, ALT, PAUSE, CAPITAL
+        | 0x1B // ESCAPE
+        | 0x20..=0x2E // SPACE, PGUP/DN, END, HOME, ARROWS, PRINT, INS, DEL
+        | 0x5B..=0x5D // LWIN, RWIN, APPS
+        | 0x70..=0x87 // F1..F24
+        | 0x90..=0x91 // NUMLOCK, SCROLL
+        | 0xA0..=0xA5 // L/R SHIFT, CTRL, MENU
+    )
+}
+
+/// 侧效应无关地检查按键是否命中配置里的 ArchType 快捷键（供 `OnTestKeyDown` 判断是否拦截）。
+fn matches_archtype_shortcut(
+    config: &archtype_shell::config::Config,
+    vk: u16,
+    mods: Modifiers,
+) -> bool {
+    let Some(sym) = vk_to_shortcut_keysym(vk) else {
+        return false;
+    };
+    let key = KeyInput::key(sym, mods);
+    [
+        config.emoji_key,
+        config.toggle_key,
+        config.translate_mode_key,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|sc| sc.matches(key))
+}
+
+fn vk_to_shortcut_keysym(vk: u16) -> Option<u32> {
+    match vk {
+        0x20 => Some(u32::from(b' ')),
+        0x09 => Some(keysym::TAB),
+        0x0D => Some(keysym::RETURN),
+        0x1B => Some(keysym::ESCAPE),
+        0x08 => Some(keysym::BACKSPACE),
+        0x2E => Some(keysym::DELETE),
+        0x41..=0x5A => Some(u32::from(vk + 32)), // 'a'..='z'
+        0x30..=0x39 => Some(u32::from(vk)),      // '0'..='9'
+        0xBA => Some(u32::from(b';')),
+        0xBB => Some(u32::from(b'=')),
+        0xBC => Some(u32::from(b',')),
+        0xBD => Some(u32::from(b'-')),
+        0xBE => Some(u32::from(b'.')),
+        0xBF => Some(u32::from(b'/')),
+        0xC0 => Some(u32::from(b'`')),
+        0xDB => Some(u32::from(b'[')),
+        0xDC => Some(u32::from(b'\\')),
+        0xDD => Some(u32::from(b']')),
+        0xDE => Some(u32::from(b'\'')),
         _ => None,
     }
 }
@@ -1413,8 +1949,14 @@ impl windows::Win32::System::Com::IClassFactory_Impl for Factory_Impl {
         riid: *const windows::core::GUID,
         ppv: *mut *mut std::ffi::c_void,
     ) -> Result<()> {
-        let service: ITfTextInputProcessorEx = TextService::new().into();
-        unsafe { service.query(riid, ppv).ok() }
+        catch_unwind(AssertUnwindSafe(|| {
+            if riid.is_null() || ppv.is_null() {
+                return Err(E_INVALIDARG.into());
+            }
+            let service: ITfTextInputProcessorEx = TextService::new().into();
+            unsafe { service.query(riid, ppv).ok() }
+        }))
+        .unwrap_or_else(|_| Err(E_FAIL.into()))
     }
 
     fn LockServer(&self, _lock: BOOL) -> Result<()> {
