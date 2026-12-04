@@ -551,6 +551,7 @@ ArchType 默认用自己的蓝色主题：选中的词是图标里的那种蓝�
 | 输入法列表里找不到 ArchType | 添加时取消勾选「仅显示当前语言」；确认 `/usr/share/fcitx5/inputmethod/archtype.conf` 存在；`archtype-config --restart-fcitx` 重启 |
 | KDE Wayland 下已经开着的程序能打字，新打开的程序打不了 | fcitx5 是用 `fcitx5 -r` 或托盘「重新启动」重启的，没经过 KWin。运行 `archtype-config --restart-fcitx`，或注销再登录 |
 | 某个程序里打不了中文，别的程序可以 | 重启 fcitx5 以后 Chrome / Electron 程序要彻底退出再打开 |
+| Linux 微信（沙箱版）里候选框变成灰框默认样式，不是 ArchType 主题 | Wayland 下微信通过 `QT_IM_MODULE=fcitx` 走 `fcitx5-qt` 客户端自绘候选框，而沙箱（如 `portable` / `bwrap`）隔离了 `XDG_CONFIG_HOME`，读不到宿主机 `~/.config/fcitx5/conf/classicui.conf` 导致回退到默认主题。将配置文件复制到微信沙箱配置目录后彻底退出再重开微信即可（以 `portable` 为例）：`mkdir -p ~/.local/share/WeChat_Data/.config/fcitx5/conf && cp ~/.config/fcitx5/conf/classicui.conf ~/.local/share/WeChat_Data/.config/fcitx5/conf/classicui.conf`（不要用软链接，沙箱内访问不到宿主机 `~/.config`；后续在设置里切换深浅主题或字号后重新复制一次即可） |
 | 能打，但候选很少、很多常用词没有 | 没找到词库，用的是演示词库。用安装包装的话重装一遍（安装包自带词库）；从源码装的先跑 `scripts/make-data.sh "" dist/data`，再 `sudo cmake --install build`（词库跟着一起装） |
 | 第一次切到 ArchType 时要等一两秒 | 正常：第一次要载入词库并生成快照，之后约 0.1 秒 |
 | 按右 Alt 提示「没有语音模型」 | 到 ArchType 设置的「语音」页点「下载」（或运行 `archtype-config --install-voice-model`） |
