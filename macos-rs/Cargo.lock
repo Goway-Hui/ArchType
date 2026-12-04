@@ -41,17 +41,18 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "archtype-core"
-version = "0.8.0"
+version = "0.9.6"
 dependencies = [
  "anyhow",
  "archtype-voice",
  "libc",
  "serde_json",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "archtype-lexicon"
-version = "0.8.0"
+version = "0.9.6"
 dependencies = [
  "archtype-net",
  "serde_json",
@@ -72,14 +73,14 @@ dependencies = [
 
 [[package]]
 name = "archtype-net"
-version = "0.8.0"
+version = "0.9.6"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "archtype-shell"
-version = "0.8.0"
+version = "0.9.6"
 dependencies = [
  "archtype-core",
  "archtype-net",
@@ -87,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "archtype-voice"
-version = "0.8.0"
+version = "0.9.6"
 dependencies = [
  "anyhow",
  "cpal",
@@ -1173,6 +1174,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75283be5efb2831d37ea142365f009c02ec203cd29a3ebecbc093d52315b66d0"
 dependencies = [
  "windows-targets 0.42.2",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.59.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
+dependencies = [
+ "windows-targets 0.52.6",
 ]
 
 [[package]]
