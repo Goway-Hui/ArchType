@@ -843,16 +843,20 @@ impl KeySink {
             return true;
         }
 
-        let (composing, mode) = {
+        let (active_ui, pending_pairs, mode) = {
             let input = self.state.input.borrow();
             match input.as_ref() {
-                Some(input) => (input.composing(), input.mode()),
-                None => (false, Mode::Chinese),
+                Some(input) => (
+                    input.has_active_ui(),
+                    input.has_pending_pairs(),
+                    input.mode(),
+                ),
+                None => (false, false, Mode::Chinese),
             }
         };
 
-        // 组合中时除了 Win+* 以外都交给 OnKeyDown 决定（避免应用在组合中途挪走光标）
-        if composing {
+        // 组词、表情面板、工具栏、互译原文或联想行显示中：除 Win+* 外都交给 OnKeyDown 处理
+        if active_ui {
             return true;
         }
 
@@ -865,6 +869,11 @@ impl KeySink {
         // 非组合态下的 Ctrl+* / Alt+*（如 Ctrl+C、Ctrl+V、Alt+F4）直接放行给宿主，绝不吃键
         if mods.contains(Modifiers::CTRL) || mods.contains(Modifiers::ALT) {
             return false;
+        }
+
+        // 自动配对括号内或刚上屏可退格撤销学习：导航/退格/回车交给 OnKeyDown 观察（多数会返回 FALSE 放行给宿主）
+        if pending_pairs {
+            return true;
         }
 
         // 英文模式下普通按键全部直接放行
@@ -1012,23 +1021,23 @@ impl KeySink {
         let Some(translated) = translate_key_down_ex(vk, extended, characters.as_deref(), mods)
         else {
             // 打字途中遇到翻译不出来的键先吃掉，避免应用把光标挪出 composition。
-            let composing = self
+            let active = self
                 .state
                 .input
                 .borrow()
                 .as_ref()
-                .is_some_and(Input::composing);
-            return Ok(BOOL::from(composing));
+                .is_some_and(Input::has_active_ui);
+            return Ok(BOOL::from(active));
         };
 
-        // CapsLock 打开且未处于组合态：普通字母键直通宿主输出大写英文
-        let composing_now = self
+        // CapsLock 打开且未处于交互/组合态：普通字母键直通宿主输出大写英文
+        let active_now = self
             .state
             .input
             .borrow()
             .as_ref()
-            .is_some_and(Input::composing);
-        if !composing_now
+            .is_some_and(Input::has_active_ui);
+        if !active_now
             && mods.contains(Modifiers::CAPS)
             && !mods.contains(Modifiers::CTRL)
             && !mods.contains(Modifiers::ALT)
@@ -1112,14 +1121,25 @@ impl KeySink {
             self.state.cancel_wake();
         }
         let key = context_key(pic);
-        apply_frame(
-            pic,
-            self.state.tid.get(),
-            Rc::clone(&self.state),
-            key,
-            &frame,
-            (!page.is_empty()).then_some(page),
-        );
+        let has_edit = frame.commit.is_some()
+            || !frame.preedit.is_empty()
+            || frame.cursor_delta != 0
+            || frame.delete_next
+            || frame.mode_changed
+            || !page.is_empty()
+            || !self.state.compositions.borrow().is_empty();
+        if has_edit {
+            apply_frame(
+                pic,
+                self.state.tid.get(),
+                Rc::clone(&self.state),
+                key,
+                &frame,
+                (!page.is_empty()).then_some(page),
+            );
+        } else {
+            crate::candidate_window::hide();
+        }
         Ok(BOOL::from(frame.handled))
     }
 
@@ -1172,11 +1192,7 @@ impl KeySink {
         } else {
             self.state.cancel_wake();
         }
-        if frame.handled
-            || frame.mode_changed
-            || frame.commit.is_some()
-            || !self.state.compositions.borrow().is_empty()
-        {
+        if frame.handled || frame.mode_changed || frame.commit.is_some() {
             apply_frame(
                 pic,
                 self.state.tid.get(),
@@ -1274,6 +1290,14 @@ enum EditKind {
     Preedit(Vec<u16>, usize),
     /// 上屏：替换组合，或直接插到光标处
     Commit(Vec<u16>, i32, bool),
+    /// 先上屏已选句首词，再把剩余未选拼音立刻写进新的编辑区组合
+    CommitAndPreedit {
+        commit: Vec<u16>,
+        delta: i32,
+        delete_next: bool,
+        preedit: Vec<u16>,
+        caret: usize,
+    },
     /// 无新上屏文字，仅移动光标和/或删掉后一个字符（如在空配对括号 `（）` 中按退格）
     MoveAndDelete(i32, bool),
     /// 丢掉组合（取消、切走）
@@ -1282,6 +1306,17 @@ enum EditKind {
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+fn encode_preedit(frame: &Frame) -> (Vec<u16>, usize) {
+    let mut boundary = frame.preedit_cursor.min(frame.preedit.len());
+    while boundary > 0 && !frame.preedit.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    (
+        frame.preedit.encode_utf16().collect(),
+        utf16_len(&frame.preedit[..boundary]),
+    )
 }
 
 fn mode_label(mode: Mode) -> &'static str {
@@ -1304,16 +1339,19 @@ fn apply_frame(
     let kind = if let Some(commit) = &frame.commit {
         if commit.is_empty() && frame.cursor_delta == 0 && !frame.delete_next {
             if !frame.preedit.is_empty() {
-                let mut boundary = frame.preedit_cursor.min(frame.preedit.len());
-                while boundary > 0 && !frame.preedit.is_char_boundary(boundary) {
-                    boundary -= 1;
-                }
-                EditKind::Preedit(
-                    frame.preedit.encode_utf16().collect(),
-                    utf16_len(&frame.preedit[..boundary]),
-                )
+                let (preedit, caret) = encode_preedit(frame);
+                EditKind::Preedit(preedit, caret)
             } else {
                 EditKind::Cancel
+            }
+        } else if !frame.preedit.is_empty() {
+            let (preedit, caret) = encode_preedit(frame);
+            EditKind::CommitAndPreedit {
+                commit: commit.encode_utf16().collect(),
+                delta: frame.cursor_delta,
+                delete_next: frame.delete_next,
+                preedit,
+                caret,
             }
         } else {
             EditKind::Commit(
@@ -1323,14 +1361,8 @@ fn apply_frame(
             )
         }
     } else if !frame.preedit.is_empty() {
-        let mut boundary = frame.preedit_cursor.min(frame.preedit.len());
-        while boundary > 0 && !frame.preedit.is_char_boundary(boundary) {
-            boundary -= 1;
-        }
-        EditKind::Preedit(
-            frame.preedit.encode_utf16().collect(),
-            utf16_len(&frame.preedit[..boundary]),
-        )
+        let (preedit, caret) = encode_preedit(frame);
+        EditKind::Preedit(preedit, caret)
     } else if frame.cursor_delta != 0 || frame.delete_next {
         EditKind::MoveAndDelete(frame.cursor_delta, frame.delete_next)
     } else {
@@ -1407,86 +1439,105 @@ impl ITfEditSession_Impl for FrameEditSession_Impl {
 }
 
 impl FrameEditSession {
+    fn write_preedit(&self, ec: u32, text: &[u16], caret: usize) -> Result<()> {
+        let existing = self.state.compositions.borrow().get(&self.key).cloned();
+        let composition = match existing {
+            Some(composition) => composition,
+            None => {
+                let composition = start_composition(&self.context, &self.state, self.key, ec)?;
+                self.state
+                    .compositions
+                    .borrow_mut()
+                    .insert(self.key, composition.clone());
+                composition
+            }
+        };
+        let range = unsafe { composition.GetRange() }?;
+        unsafe {
+            range.SetText(ec, 0, text)?;
+            apply_display_attr(
+                &self.context,
+                ec,
+                &range,
+                self.state.display_attr_atom.get(),
+            );
+            let caret_range = range.Clone()?;
+            caret_range.Collapse(ec, TF_ANCHOR_END)?;
+            let mut moved = 0i32;
+            let delta = (caret as i32 - text.len() as i32).min(0);
+            if delta != 0 {
+                caret_range.ShiftEnd(ec, delta, &mut moved, std::ptr::null())?;
+                caret_range.Collapse(ec, TF_ANCHOR_END)?;
+            }
+            set_selection(&self.context, ec, caret_range)?;
+        }
+        Ok(())
+    }
+
+    fn write_commit(&self, ec: u32, text: &[u16], delta: i32, delete_next: bool) -> Result<()> {
+        let composition = self.state.compositions.borrow_mut().remove(&self.key);
+        self.state.composition_sinks.borrow_mut().remove(&self.key);
+        let selection = match composition {
+            Some(composition) => {
+                let range = unsafe { composition.GetRange() }?;
+                unsafe {
+                    clear_display_attr(&self.context, ec, &range);
+                    range.SetText(ec, 0, text)?;
+                    composition.EndComposition(ec)?;
+                }
+                Some(range)
+            }
+            None => unsafe {
+                if !text.is_empty() {
+                    let insert: ITfInsertAtSelection = self.context.cast()?;
+                    insert.InsertTextAtSelection(ec, TF_IAS_NOQUERY, text)?;
+                }
+                let mut fetched: [TF_SELECTION; 1] = std::mem::zeroed();
+                let mut count = 0u32;
+                self.context.GetSelection(ec, 0, &mut fetched, &mut count)?;
+                std::mem::ManuallyDrop::take(&mut fetched[0].range)
+            },
+        };
+        if let Some(range) = selection {
+            unsafe {
+                // 上屏后始终把选区折叠到末尾，避免新上屏的字保持选中高亮态
+                range.Collapse(ec, TF_ANCHOR_END)?;
+                if delete_next {
+                    let mut changed = 0i32;
+                    range.ShiftEnd(ec, 1, &mut changed, std::ptr::null())?;
+                    if changed != 0 {
+                        range.SetText(ec, 0, &[])?;
+                    }
+                    range.Collapse(ec, TF_ANCHOR_START)?;
+                }
+                if delta != 0 {
+                    let mut changed = 0i32;
+                    range.ShiftEnd(ec, delta, &mut changed, std::ptr::null())?;
+                    range.Collapse(ec, TF_ANCHOR_END)?;
+                }
+                set_selection(&self.context, ec, range)?;
+            }
+        }
+        Ok(())
+    }
+
     fn run(&self, ec: u32) -> Result<()> {
         match &self.kind {
             EditKind::Preedit(text, caret) => {
-                let existing = self.state.compositions.borrow().get(&self.key).cloned();
-                let composition = match existing {
-                    Some(composition) => composition,
-                    None => {
-                        let composition =
-                            start_composition(&self.context, &self.state, self.key, ec)?;
-                        self.state
-                            .compositions
-                            .borrow_mut()
-                            .insert(self.key, composition.clone());
-                        composition
-                    }
-                };
-                let range = unsafe { composition.GetRange() }?;
-                unsafe {
-                    range.SetText(ec, 0, text)?;
-                    apply_display_attr(
-                        &self.context,
-                        ec,
-                        &range,
-                        self.state.display_attr_atom.get(),
-                    );
-                    let caret_range = range.Clone()?;
-                    caret_range.Collapse(ec, TF_ANCHOR_END)?;
-                    let mut moved = 0i32;
-                    let delta = (*caret as i32 - text.len() as i32).min(0);
-                    if delta != 0 {
-                        caret_range.ShiftEnd(ec, delta, &mut moved, std::ptr::null())?;
-                        caret_range.Collapse(ec, TF_ANCHOR_END)?;
-                    }
-                    set_selection(&self.context, ec, caret_range)?;
-                }
+                self.write_preedit(ec, text, *caret)?;
             }
             EditKind::Commit(text, delta, delete_next) => {
-                let composition = self.state.compositions.borrow_mut().remove(&self.key);
-                self.state.composition_sinks.borrow_mut().remove(&self.key);
-                let selection = match composition {
-                    Some(composition) => {
-                        let range = unsafe { composition.GetRange() }?;
-                        unsafe {
-                            clear_display_attr(&self.context, ec, &range);
-                            range.SetText(ec, 0, text)?;
-                            composition.EndComposition(ec)?;
-                        }
-                        Some(range)
-                    }
-                    None => unsafe {
-                        if !text.is_empty() {
-                            let insert: ITfInsertAtSelection = self.context.cast()?;
-                            insert.InsertTextAtSelection(ec, TF_IAS_NOQUERY, text)?;
-                        }
-                        let mut fetched: [TF_SELECTION; 1] = std::mem::zeroed();
-                        let mut count = 0u32;
-                        self.context.GetSelection(ec, 0, &mut fetched, &mut count)?;
-                        std::mem::ManuallyDrop::take(&mut fetched[0].range)
-                    },
-                };
-                if let Some(range) = selection {
-                    unsafe {
-                        // 上屏后始终把选区折叠到末尾，避免新上屏的字保持选中高亮态
-                        range.Collapse(ec, TF_ANCHOR_END)?;
-                        if *delete_next {
-                            let mut changed = 0i32;
-                            range.ShiftEnd(ec, 1, &mut changed, std::ptr::null())?;
-                            if changed != 0 {
-                                range.SetText(ec, 0, &[])?;
-                            }
-                            range.Collapse(ec, TF_ANCHOR_START)?;
-                        }
-                        if *delta != 0 {
-                            let mut changed = 0i32;
-                            range.ShiftEnd(ec, *delta, &mut changed, std::ptr::null())?;
-                            range.Collapse(ec, TF_ANCHOR_END)?;
-                        }
-                        set_selection(&self.context, ec, range)?;
-                    }
-                }
+                self.write_commit(ec, text, *delta, *delete_next)?;
+            }
+            EditKind::CommitAndPreedit {
+                commit,
+                delta,
+                delete_next,
+                preedit,
+                caret,
+            } => {
+                self.write_commit(ec, commit, *delta, *delete_next)?;
+                self.write_preedit(ec, preedit, *caret)?;
             }
             EditKind::MoveAndDelete(delta, delete_next) => unsafe {
                 let mut fetched: [TF_SELECTION; 1] = std::mem::zeroed();

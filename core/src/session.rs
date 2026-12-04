@@ -3198,6 +3198,20 @@ impl<'e> Session<'e> {
         !self.input.is_empty()
     }
 
+    /// 会话当前是否有交互式界面在显示（正在组词、表情面板、工具栏、互译原文缓冲、或联想行）。
+    /// 外壳（如 Windows TSF `OnTestKeyDown`）据此判断 Esc / 回车 / 方向键 / 空格是否要交给会话处理。
+    pub fn has_active_ui(&self) -> bool {
+        !self.input.is_empty()
+            || self.tool.is_some()
+            || !self.translation.source.is_empty()
+            || self.has_association
+    }
+
+    /// 当前是否正处于自动配对标点内部，或刚上屏了一个可退格撤销学习的词。
+    pub fn has_pending_pairs(&self) -> bool {
+        !self.pairs.is_empty() || self.undo_commit.is_some()
+    }
+
     /// 全部原始输入。
     pub fn input(&self) -> &str {
         &self.input

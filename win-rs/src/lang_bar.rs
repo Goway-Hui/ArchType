@@ -14,9 +14,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-    SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
-    FW_SEMIBOLD, HBITMAP, OUT_DEFAULT_PRECIS, TRANSPARENT,
+    SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
+    DT_VCENTER, FW_SEMIBOLD, HBITMAP, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
@@ -33,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyMenu, GetSystemMetrics, PostMessageW,
     SetForegroundWindow, TrackPopupMenuEx, HICON, ICONINFO, MF_SEPARATOR, MF_STRING, SM_CXSMICON,
     SM_CYSMICON, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    WM_NULL,
 };
 
 use crate::{CLSID_TEXTSERVICE, GUID_LBI_INPUTMODE};
@@ -283,6 +284,8 @@ fn show_context_menu(inner: &LangBarInner, pt: POINT) {
             hwnd,
             None,
         );
+        // MSDN：弹出托盘右键菜单后投递 WM_NULL，保证点外部空白处能立刻收起菜单
+        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         if cmd.0 > 0 {
             inner.handle_menu_id(cmd.0 as u32);
@@ -412,7 +415,7 @@ fn render_mode_icon(glyph: &str) -> Option<HICON> {
             DEFAULT_CHARSET.0 as u32,
             OUT_DEFAULT_PRECIS.0 as u32,
             CLIP_DEFAULT_PRECIS.0 as u32,
-            CLEARTYPE_QUALITY.0 as u32,
+            ANTIALIASED_QUALITY.0 as u32,
             0,
             PCWSTR(face_buf.as_ptr()),
         );

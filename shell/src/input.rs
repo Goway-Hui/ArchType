@@ -143,6 +143,14 @@ impl Input {
         self.session.composing()
     }
 
+    pub fn has_active_ui(&self) -> bool {
+        self.session.has_active_ui()
+    }
+
+    pub fn has_pending_pairs(&self) -> bool {
+        self.session.has_pending_pairs()
+    }
+
     pub fn input(&self) -> &str {
         self.session.input()
     }

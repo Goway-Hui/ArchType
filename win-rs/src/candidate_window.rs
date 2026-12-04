@@ -15,9 +15,7 @@ use archtype_shell::panel::{
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
-};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F, D2D_SIZE_U};
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget,
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -28,7 +26,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -38,7 +37,7 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, FillRect, GetDC, GetMonitorInfoW,
     GetStockObject, GetTextExtentPoint32W, InvalidateRect, MonitorFromRect, ReleaseDC, RoundRect,
-    SelectObject, SetBkMode, SetTextAlign, SetTextColor, TextOutW, CLEARTYPE_QUALITY,
+    SelectObject, SetBkMode, SetTextAlign, SetTextColor, TextOutW, ValidateRect, CLEARTYPE_QUALITY,
     DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE, FW_NORMAL, HDC, HFONT, HGDIOBJ, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY,
     TA_LEFT, TA_TOP, TRANSPARENT,
@@ -325,9 +324,7 @@ pub fn show(page: &Page, caret: RECT, on_action: Box<dyn Fn(CandidateAction)>) {
         let ((left, top, right, bottom), scale) = monitor_work_and_scale(caret, window.hwnd);
 
         let computed = if let Some(ctx) = &factories {
-            let measurer = DWriteMeasurer {
-                dwrite: &ctx.dwrite,
-            };
+            let measurer = DWriteMeasurer::new(&ctx.dwrite, page.font_size);
             layout(page, &measurer)
         } else {
             let measurer = GdiMeasurer { scale };
@@ -341,7 +338,8 @@ pub fn show(page: &Page, caret: RECT, on_action: Box<dyn Fn(CandidateAction)>) {
         window.hovered = None;
         window.on_action = Some(on_action);
 
-        let width = (window.layout.size.0 * scale).ceil().max(1.0) as i32;
+        let max_w = (right - left - 16).max(200);
+        let width = ((window.layout.size.0 * scale).ceil().max(1.0) as i32).min(max_w);
         let height = (window.layout.size.1 * scale).ceil().max(1.0) as i32;
         let gap = (6.0 * scale).round() as i32;
 
@@ -692,9 +690,7 @@ fn paint(window: &mut CandidateWindow) {
     if let Some(factories) = ensure_factories() {
         if paint_d2d(window, &factories) {
             unsafe {
-                let mut ps = PAINTSTRUCT::default();
-                let _ = BeginPaint(window.hwnd, &mut ps);
-                let _ = EndPaint(window.hwnd, &ps);
+                let _ = ValidateRect(window.hwnd, None);
             }
             return;
         }
@@ -795,6 +791,17 @@ fn paint_d2d(window: &mut CandidateWindow, ctx: &D2dFactories) -> bool {
         let Some(label_fmt) = make_text_format(&ctx.dwrite, label_dip, false) else {
             return false;
         };
+        let Some(aux_fmt) = make_text_format(&ctx.dwrite, label_dip, false) else {
+            return false;
+        };
+        if let Ok(ellipsis) = ctx.dwrite.CreateEllipsisTrimmingSign(&aux_fmt) {
+            let trimming = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            let _ = aux_fmt.SetTrimming(&trimming, &ellipsis);
+        }
         let Some(nav_fmt) = make_text_format(&ctx.dwrite, label_dip, true) else {
             return false;
         };
@@ -849,7 +856,7 @@ fn paint_d2d(window: &mut CandidateWindow, ctx: &D2dFactories) -> bool {
             let aux_w = utf16(aux);
             rt.DrawText(
                 &aux_w,
-                &label_fmt,
+                &aux_fmt,
                 &D2D_RECT_F {
                     left: PADDING_X as f32,
                     top: PADDING_Y as f32,
@@ -910,8 +917,7 @@ fn paint_d2d(window: &mut CandidateWindow, ctx: &D2dFactories) -> bool {
             let y_bot = y_top + line_h;
 
             if let Some(label) = label_for(&window.page, index) {
-                let lw = dwrite_measure(&ctx.dwrite, &label, window.page.font_size * LABEL_SCALE).0
-                    as f32;
+                let lw = dwrite_measure_with(&ctx.dwrite, &label_fmt, &label).0 as f32;
                 let label_w = utf16(&label);
                 rt.DrawText(
                     &label_w,
@@ -929,7 +935,7 @@ fn paint_d2d(window: &mut CandidateWindow, ctx: &D2dFactories) -> bool {
                 x += lw + LABEL_GAP as f32;
             }
 
-            let tw = dwrite_measure(&ctx.dwrite, text, window.page.font_size).0 as f32;
+            let tw = dwrite_measure_with(&ctx.dwrite, &main_fmt, text).0 as f32;
             let text_w = utf16(text);
             rt.DrawText(
                 &text_w,
@@ -949,9 +955,7 @@ fn paint_d2d(window: &mut CandidateWindow, ctx: &D2dFactories) -> bool {
             if let Some(comment) = window.page.comments.get(index) {
                 if !comment.is_empty() {
                     x += LABEL_GAP as f32;
-                    let cw =
-                        dwrite_measure(&ctx.dwrite, comment, window.page.font_size * LABEL_SCALE).0
-                            as f32;
+                    let cw = dwrite_measure_with(&ctx.dwrite, &label_fmt, comment).0 as f32;
                     let comment_w = utf16(comment);
                     rt.DrawText(
                         &comment_w,
@@ -1010,7 +1014,7 @@ fn paint_d2d(window: &mut CandidateWindow, ctx: &D2dFactories) -> bool {
             let y_top = h_dip - window.layout.row_height as f32 + PADDING_Y as f32;
             rt.DrawText(
                 &aux_w,
-                &label_fmt,
+                &aux_fmt,
                 &D2D_RECT_F {
                     left: PADDING_X as f32,
                     top: y_top,
@@ -1074,9 +1078,7 @@ fn paint_toast(toast: &mut ModeToast) {
                         windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                     );
                     if rt.EndDraw(None, None).is_ok() {
-                        let mut ps = PAINTSTRUCT::default();
-                        let _ = BeginPaint(toast.hwnd, &mut ps);
-                        let _ = EndPaint(toast.hwnd, &ps);
+                        let _ = ValidateRect(toast.hwnd, None);
                         return;
                     }
                     toast.target = None;
@@ -1260,12 +1262,54 @@ fn paint_gdi(window: &CandidateWindow) {
 
 struct DWriteMeasurer<'a> {
     dwrite: &'a IDWriteFactory,
+    main_pt: f64,
+    main_fmt: Option<IDWriteTextFormat>,
+    label_fmt: Option<IDWriteTextFormat>,
+}
+
+impl<'a> DWriteMeasurer<'a> {
+    fn new(dwrite: &'a IDWriteFactory, main_pt: f64) -> Self {
+        let main_fmt = make_text_format(dwrite, pt_to_dip(main_pt) as f32, false);
+        let label_fmt = make_text_format(dwrite, pt_to_dip(main_pt * LABEL_SCALE) as f32, false);
+        Self {
+            dwrite,
+            main_pt,
+            main_fmt,
+            label_fmt,
+        }
+    }
 }
 
 impl TextMeasurer for DWriteMeasurer<'_> {
     fn measure(&self, text: &str, font_size: f64) -> (f64, f64) {
+        if (font_size - self.main_pt).abs() < 0.01 {
+            if let Some(fmt) = &self.main_fmt {
+                return dwrite_measure_with(self.dwrite, fmt, text);
+            }
+        } else if (font_size - self.main_pt * LABEL_SCALE).abs() < 0.01 {
+            if let Some(fmt) = &self.label_fmt {
+                return dwrite_measure_with(self.dwrite, fmt, text);
+            }
+        }
         dwrite_measure(self.dwrite, text, font_size)
     }
+}
+
+fn dwrite_measure_with(dwrite: &IDWriteFactory, fmt: &IDWriteTextFormat, text: &str) -> (f64, f64) {
+    let wide = utf16(text);
+    unsafe {
+        if let Ok(layout) = dwrite.CreateTextLayout(&wide, fmt, 4096.0, 256.0) {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut metrics).is_ok() {
+                return (
+                    metrics.widthIncludingTrailingWhitespace as f64,
+                    metrics.height as f64,
+                );
+            }
+        }
+    }
+    let size_dip = unsafe { fmt.GetFontSize() } as f64;
+    (text.chars().count() as f64 * size_dip, size_dip * 1.3)
 }
 
 fn dwrite_measure(dwrite: &IDWriteFactory, text: &str, font_size_pt: f64) -> (f64, f64) {
@@ -1276,27 +1320,7 @@ fn dwrite_measure(dwrite: &IDWriteFactory, text: &str, font_size_pt: f64) -> (f6
             size_dip as f64 * 1.3,
         );
     };
-    let wide = utf16(text);
-    unsafe {
-        let Ok(layout) = dwrite.CreateTextLayout(&wide, &fmt, 4096.0, 256.0) else {
-            return (
-                text.chars().count() as f64 * size_dip as f64,
-                size_dip as f64 * 1.3,
-            );
-        };
-        let mut metrics = DWRITE_TEXT_METRICS::default();
-        if layout.GetMetrics(&mut metrics).is_ok() {
-            (
-                metrics.widthIncludingTrailingWhitespace as f64,
-                metrics.height as f64,
-            )
-        } else {
-            (
-                text.chars().count() as f64 * size_dip as f64,
-                size_dip as f64 * 1.3,
-            )
-        }
-    }
+    dwrite_measure_with(dwrite, &fmt, text)
 }
 
 struct GdiMeasurer {
@@ -1360,10 +1384,4 @@ fn font_for(size_px: f64, weight: i32) -> HFONT {
 
 fn utf16(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
-}
-
-// 供 Phase 2 复用：防止未用导入警告
-#[allow(dead_code)]
-fn _point(x: f32, y: f32) -> D2D_POINT_2F {
-    D2D_POINT_2F { x, y }
 }

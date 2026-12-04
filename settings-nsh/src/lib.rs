@@ -1728,9 +1728,10 @@ impl Config {
         ids.join("\n")
     }
 
-    /// 最新发布版的版本号（不带 v），复用 `archtype_net::latest_release_tag`。
+    /// 最新发布版的版本号（不带 v），按设置里的 `BetaUpdates` 决定是否包含预发布版。
     fn latest_tag_via_web() -> Result<String, String> {
-        archtype_net::latest_release_tag()
+        let beta = Config::get("BetaUpdates".to_string()).eq_ignore_ascii_case("true");
+        archtype_net::latest_release_tag_with_beta(beta)
             .ok_or_else(|| "连不上 GitHub 或没有找到发布版本".to_string())
     }
 
@@ -3030,11 +3031,12 @@ fn has_llama_server() -> bool {
     let custom = Config::get("TranslateLlamaServer".to_string());
     let name = custom.trim();
     if !name.is_empty() {
-        let expanded = if let Some(rest) = name.strip_prefix("~/") {
-            std::path::PathBuf::from(home()).join(rest)
-        } else {
-            std::path::PathBuf::from(name)
-        };
+        let expanded =
+            if let Some(rest) = name.strip_prefix("~/").or_else(|| name.strip_prefix("~\\")) {
+                std::path::PathBuf::from(home()).join(rest)
+            } else {
+                std::path::PathBuf::from(name)
+            };
         if expanded.is_file() {
             return true;
         }
