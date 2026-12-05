@@ -417,20 +417,7 @@ fn strip_think(content: &str) -> String {
 }
 
 fn newer_version(candidate: &str, current: &str) -> bool {
-    let parse = |text: &str| {
-        text.split('.')
-            .filter_map(|part| part.parse::<u64>().ok())
-            .collect::<Vec<_>>()
-    };
-    let (left, right) = (parse(candidate), parse(current));
-    for index in 0..left.len().max(right.len()) {
-        let a = left.get(index).copied().unwrap_or(0);
-        let b = right.get(index).copied().unwrap_or(0);
-        if a != b {
-            return a > b;
-        }
-    }
-    false
+    archtype_net::is_newer_version(candidate, current)
 }
 
 /// 进程存活期间存在的临时文件（Drop 时删掉）。
@@ -583,7 +570,7 @@ fn update_platform() -> (String, String, String, String) {
             "NixOS 请更新 flake 输入后运行 nixos-rebuild switch；{guide}"
         ));
     }
-    if distro == "deepin" {
+    if distro == "deepin" || distro == "uos" {
         let codename = os_release_field(&info, "VERSION_CODENAME").to_lowercase();
         let base = if codename == "crimson" || version.starts_with("25") {
             "deepin25"
@@ -1182,11 +1169,11 @@ fn font_size_of(font: &str) -> String {
         .to_string()
 }
 
-/// archtype.conf 的 CandidateFontSize：spec 里是 10–40，界面滑杆是 8–32，按 10–32 取。
+/// archtype.conf 的 CandidateFontSize：spec 里是 10–40（支持浮点），按 10–40 钳位。
 fn clamp_candidate_font_size(value: &str) -> String {
-    match value.trim().parse::<i64>() {
-        Ok(n) => n.clamp(10, 32).to_string(),
-        Err(_) => "17".to_string(),
+    match value.trim().parse::<f64>() {
+        Ok(n) if n.is_finite() => (n.round() as i64).clamp(10, 40).to_string(),
+        _ => "17".to_string(),
     }
 }
 
@@ -1345,6 +1332,25 @@ impl Config {
     /// 读 archtype.conf 的一项。
     pub fn get(key: String) -> String {
         get_key(&Config::config_path(), &key)
+    }
+
+    /// archtype.conf 顶层里是否显式存在该键（用来区分「未设置」和「显式设为空串」，如 EmojiKey=）。
+    pub fn has_key(key: String) -> bool {
+        archtype_net::ini::get_key_in_str(&read(&Config::config_path()), &key).is_some()
+    }
+
+    /// 初始输入方案：优先读 InputScheme，缺失时兼容旧键 Shuangpin=True。
+    pub fn initial_input_scheme() -> String {
+        let raw = Config::get("InputScheme".to_string());
+        if !raw.is_empty() {
+            return raw;
+        }
+        let legacy = get_key(&Config::config_path(), "Shuangpin");
+        if legacy.eq_ignore_ascii_case("true") {
+            "Shuangpin".to_string()
+        } else {
+            "Quanpin".to_string()
+        }
     }
 
     /// 写 archtype.conf 的一项。
@@ -1560,17 +1566,24 @@ impl Config {
             .unwrap_or_default()
     }
 
-    /// 设置界面版本：打包时 `nsh package --app-version` 写进同目录 nsh/app.json，界面跟着安装包走；
-    /// 开发时（nsh run，没有 app.json）显示 dev。
+    /// 设置界面版本：打包时 `nsh package --app-version` 写进同目录 nsh/app.json（macOS .app 在
+    /// `Contents/Resources/nsh/app.json`），界面跟着安装包走；开发时（nsh run，没有 app.json）显示 dev。
     pub fn version() -> String {
         if let Ok(exe) = std::env::current_exe()
             && let Some(dir) = exe.parent()
-            && let Ok(text) = std::fs::read_to_string(dir.join("nsh/app.json"))
-            && let Ok(json) = serde_json::from_str::<serde_json::Value>(&text)
-            && let Some(version) = json.get("version").and_then(|v| v.as_str())
-            && !version.trim().is_empty()
         {
-            return version.trim().to_string();
+            for candidate in [
+                dir.join("nsh/app.json"),
+                dir.join("../Resources/nsh/app.json"),
+            ] {
+                if let Ok(text) = std::fs::read_to_string(candidate)
+                    && let Ok(json) = serde_json::from_str::<serde_json::Value>(&text)
+                    && let Some(version) = json.get("version").and_then(|v| v.as_str())
+                    && !version.trim().is_empty()
+                {
+                    return version.trim().to_string();
+                }
+            }
         }
         "dev".to_string()
     }
@@ -1647,14 +1660,7 @@ impl Config {
             return serde_json::json!({"kind": "imported", "path": imported.to_string_lossy()})
                 .to_string();
         }
-        let mut candidates = vec![join_path(&Config::data_dir(), "nnlm.bin")];
-        if let Some(install_dir) = windows_install_dir() {
-            candidates.push(join_path(&install_dir, "nnlm.bin"));
-        }
-        if !on_windows() {
-            candidates.push("/usr/share/archtype/nnlm.bin".to_string());
-        }
-        for candidate in candidates {
+        for candidate in data_file_candidates("nnlm.bin") {
             if Path::new(&candidate).is_file() {
                 return serde_json::json!({"kind": "bundled", "path": candidate}).to_string();
             }
@@ -1871,9 +1877,20 @@ impl Config {
         .to_string()
     }
 
-    /// 开始下载并安装更新（后台线程）。返回是否真的开始了。
+    /// 开始下载并安装更新（后台线程）。返回是否真的开始了；已在下载/校验/安装中返回 false。
     pub fn update_install_start(release: String) -> bool {
-        *UPDATE_STATE.lock().unwrap() = "downloading".to_string();
+        {
+            let Ok(mut state) = UPDATE_STATE.lock() else {
+                return false;
+            };
+            if state.starts_with("downloading")
+                || state.starts_with("verifying")
+                || state.starts_with("installing")
+            {
+                return false;
+            }
+            *state = "downloading".to_string();
+        }
         *UPDATE_PROGRESS.lock().unwrap() = (0, 0);
         UPDATE_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
         #[cfg(windows)]
@@ -1889,6 +1906,12 @@ impl Config {
             std::thread::spawn(move || update_install_work(release));
             true
         }
+    }
+
+    /// 取消正在进行的应用更新下载（.part 保留）。
+    pub fn update_install_cancel() -> bool {
+        UPDATE_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+        true
     }
 
     /// 下载/安装状态：idle / downloading / verifying / installing / done:版本 / error:原因。
@@ -2057,6 +2080,7 @@ impl Config {
         if !atomic_write(&current_path, &(out.join("\n") + "\n")) {
             return "写入自定义词失败".to_string();
         }
+        Config::reload_config();
         format!("新增 {added} 个，更新 {updated} 个")
     }
 
@@ -2116,9 +2140,20 @@ impl Config {
         ];
         let path = Config::config_path();
         let mut out = String::new();
+        let mut in_section = false;
         for line in read(&path).lines() {
             let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                in_section = true;
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            }
+            if in_section
+                || trimmed.is_empty()
+                || trimmed.starts_with('#')
+                || trimmed.starts_with(';')
+            {
                 out.push_str(line);
                 out.push('\n');
                 continue;
@@ -2296,6 +2331,11 @@ impl Config {
         }
     }
 
+    /// 当前平台是否内置了官方 llama-server 一键下载包（Windows / NixOS 为 false）。
+    pub fn local_download_supported() -> bool {
+        current_llama_asset().is_some()
+    }
+
     /// 离线翻译还差什么："model"、"llama"、"both" 或 "ready"。
     pub fn local_missing() -> String {
         let model = !local_model_path().is_file();
@@ -2362,9 +2402,14 @@ impl Config {
     }
 
     /// 词库状态，JSON：{"kind","path","wanxiangVersion","latestAsset","latestVersion"}。
-    /// kind 是 rime-ice / wanxiang / custom；latestAsset 为空表示发布页上没有万象包。
+    /// 纯本地读取（不阻塞主线程做网络请求）；若未关闭自动检查更新，首次会在后台静默查一次最新版本并缓存。
     pub fn lexicon_state() -> String {
-        let lexicon = Config::get("Lexicon".to_string()).trim().to_string();
+        let raw_lexicon = Config::get("Lexicon".to_string()).trim().to_string();
+        let lexicon = if raw_lexicon.is_empty() {
+            String::new()
+        } else {
+            expand_tilde(&raw_lexicon)
+        };
         let (kind, path) = if lexicon.is_empty() || !Path::new(&lexicon).is_file() {
             ("rime-ice", "")
         } else if Path::new(&lexicon) == wanxiang_lexicon_path() {
@@ -2373,13 +2418,25 @@ impl Config {
             ("custom", lexicon.as_str())
         };
         let version = lexicon_pack_version();
-        let latest = latest_lexicon_asset();
+        let cached_latest = LEXICON_LATEST.lock().ok().and_then(|g| g.clone());
+        if cached_latest.is_none()
+            && !Config::get("CheckUpdate".to_string()).eq_ignore_ascii_case("false")
+            && !LEXICON_LATEST_FETCHING.swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            std::thread::spawn(|| {
+                if let Some((name, ver, _url)) = latest_lexicon_asset()
+                    && let Ok(mut guard) = LEXICON_LATEST.lock()
+                {
+                    *guard = Some((name, ver));
+                }
+            });
+        }
         serde_json::json!({
             "kind": kind,
             "path": path,
             "wanxiangVersion": version,
-            "latestAsset": latest.as_ref().map(|a| a.0.clone()).unwrap_or_default(),
-            "latestVersion": latest.as_ref().map(|a| a.1.clone()).unwrap_or_default(),
+            "latestAsset": cached_latest.as_ref().map(|a| a.0.clone()).unwrap_or_default(),
+            "latestVersion": cached_latest.as_ref().map(|a| a.1.clone()).unwrap_or_default(),
         })
         .to_string()
     }
@@ -2389,19 +2446,22 @@ impl Config {
         wanxiang_lexicon_path().to_string_lossy().to_string()
     }
 
-    /// 切词库：传万象路径切过去，传空串切回雾凇。写完让插件重读。
+    /// 切词库：传万象路径切过去，传空串切回雾凇。写完让插件重读并清掉查拼音缓存。
     pub fn lexicon_use(path: String) -> bool {
         Config::set("Lexicon".to_string(), path.trim().to_string());
+        invalidate_lexicon_cache();
         Config::restart_fcitx()
     }
 
     /// 删除已装的万象词库包；正在用它时先切回雾凇。
     pub fn lexicon_delete() -> bool {
-        if Config::get("Lexicon".to_string()).trim() == wanxiang_lexicon_path().to_string_lossy() {
+        let cur = expand_tilde(Config::get("Lexicon".to_string()).trim());
+        if Path::new(&cur) == wanxiang_lexicon_path() {
             Config::set("Lexicon".to_string(), String::new());
         }
         let dir = wanxiang_dir();
         let gone = !dir.exists() || fs::remove_dir_all(&dir).is_ok();
+        invalidate_lexicon_cache();
         Config::restart_fcitx();
         gone
     }
@@ -2423,12 +2483,14 @@ impl Config {
             let result = lexicon_download_work();
             match result {
                 Ok(version) => {
-                    set_lexicon_state(&format!("done:{version}"));
+                    // 先落盘 Lexicon 与清缓存，再发 done 状态，避免前端轮询读到旧的 rime-ice
                     Config::set(
                         "Lexicon".to_string(),
                         wanxiang_lexicon_path().to_string_lossy().to_string(),
                     );
+                    invalidate_lexicon_cache();
                     Config::restart_fcitx();
+                    set_lexicon_state(&format!("done:{version}"));
                 }
                 Err(error) => set_lexicon_state(&format!("error:{error}")),
             }
@@ -2474,7 +2536,7 @@ impl Config {
         let mut lines = custom_lines(&path);
         let mut found = false;
         for line in lines.iter_mut() {
-            if let Some((_, existing)) = line.split_once('\t')
+            if let Some(existing) = line.split('\t').nth(1)
                 && existing == word
             {
                 *line = format!("{pinyin}\t{word}");
@@ -2487,21 +2549,21 @@ impl Config {
         if !write_custom_lines(&path, &lines) {
             return false;
         }
-        Config::restart_fcitx();
+        Config::reload_config();
         true
     }
 
-    /// 删一个自定义词；写完重启 fcitx5。词不存在也返回 true。
+    /// 删一个自定义词；写完通知重载。词不存在也返回 true。
     pub fn custom_word_remove(word: String) -> bool {
         let path = format!("{}/custom.tsv", Config::data_dir());
         let lines: Vec<String> = custom_lines(&path)
             .into_iter()
-            .filter(|line| line.split_once('\t').map(|(_, w)| w) != Some(word.as_str()))
+            .filter(|line| line.split('\t').nth(1) != Some(word.as_str()))
             .collect();
         if !write_custom_lines(&path, &lines) {
             return false;
         }
-        Config::restart_fcitx();
+        Config::reload_config();
         true
     }
 
@@ -2715,19 +2777,16 @@ fn build_diagnostics() -> String {
     out.push(String::new());
 
     out.push("## 数据文件".to_string());
-    let mut lex_candidates = vec![join_path(&Config::data_dir(), "lexicon.tsv")];
-    if let Some(install_dir) = windows_install_dir() {
-        lex_candidates.push(join_path(&install_dir, "lexicon.tsv"));
-    }
-    if !on_windows() {
-        lex_candidates.push("/usr/share/archtype/lexicon.tsv".to_string());
-    }
     let lexicon = std::env::var("ARCHTYPE_LEXICON")
         .ok()
         .filter(|p| !p.is_empty())
-        .or_else(|| lex_candidates.into_iter().find(|p| Path::new(p).exists()));
+        .or_else(|| {
+            data_file_candidates("lexicon.tsv")
+                .into_iter()
+                .find(|p| Path::new(p).exists())
+        });
     match lexicon {
-        Some(path) => out.push(format!("  词库：{}", path)),
+        Some(path) => out.push(format!("  词库：{}", fold_home(&path))),
         None => out.push("  词库：没找到".to_string()),
     }
     let custom_count = read(&join_path(&Config::data_dir(), "custom.tsv"))
@@ -2737,20 +2796,23 @@ fn build_diagnostics() -> String {
     out.push(format!("  自定义词：{custom_count} 条"));
     let learned = read(&join_path(&Config::data_dir(), "user.tsv"))
         .lines()
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
         .count();
     out.push(format!("  自动学到的词：{learned} 条"));
     out.push(String::new());
 
-    out.push("## ArchType 日志（最近 400 行）".to_string());
+    out.push("## ArchType 日志（最近 400 行，消息正文已脱敏）".to_string());
     let log_path = if on_windows() {
         join_path(&join_path(&state_home(), "ArchType"), "archtype.log")
+    } else if on_macos() {
+        join_path(&Config::data_dir(), "archtype.log")
     } else {
         format!("{}/archtype/archtype.log", state_home())
     };
     let mut log_lines: Vec<String> = Vec::new();
     for path in [format!("{log_path}.1"), log_path.clone()] {
         let text = read(&path);
-        log_lines.extend(text.lines().map(|l| l.to_string()));
+        log_lines.extend(text.lines().map(mask_log_line));
     }
     let start = log_lines.len().saturating_sub(400);
     if log_lines.is_empty() {
@@ -2765,7 +2827,41 @@ fn build_diagnostics() -> String {
         out.push("fcitx5 的 D-Bus 状态（输入法组、经典界面主题）与 GNOME 扩展状态，".to_string());
         out.push("以及 fcitx5 的 journalctl 日志，需要 D-Bus 能力，本版本暂不导出。".to_string());
     }
-    out.join("\n") + "\n"
+    fold_home(&(out.join("\n") + "\n"))
+}
+
+fn expand_tilde(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed == "~" {
+        return home();
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        return join_path(&home(), rest);
+    }
+    trimmed.to_string()
+}
+
+fn fold_home(text: &str) -> String {
+    let h = home();
+    if h.is_empty() || h == "/" {
+        return text.to_string();
+    }
+    text.replace(&h, "~")
+}
+
+fn mask_log_line(line: &str) -> String {
+    let fields: Vec<&str> = line.splitn(5, ' ').collect();
+    if fields.len() < 5 {
+        return "…".to_string();
+    }
+    let (tag, _) = fields[4]
+        .split_once('：')
+        .or_else(|| fields[4].split_once(':'))
+        .unwrap_or((fields[4], ""));
+    format!("{} {} {} {}: …", fields[0], fields[1], fields[2], tag)
 }
 
 /// 诊断信息里的 URL：只留协议和主机（有的代理把 Key 放在路径里）。同旧版 mask_url。
@@ -3239,6 +3335,10 @@ static UPDATE_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 static LEXICON_STATE: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new("idle".to_string()));
 static LEXICON_PROGRESS: LazyLock<Mutex<(u64, u64)>> = LazyLock::new(|| Mutex::new((0, 0)));
 static LEXICON_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LEXICON_LATEST: LazyLock<Mutex<Option<(String, String)>>> =
+    LazyLock::new(|| Mutex::new(None));
+static LEXICON_LATEST_FETCHING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn set_lexicon_state(state: &str) {
     if let Ok(mut guard) = LEXICON_STATE.lock() {
@@ -3271,16 +3371,28 @@ fn lexicon_download_work() -> Result<String, String> {
         .timeout_global(Some(std::time::Duration::from_secs(60 * 30)))
         .build()
         .new_agent();
-    let have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-    let mut request = agent
-        .get(&url)
-        .header("User-Agent", &format!("ArchType/{}", Config::version()));
-    if have > 0 {
-        request = request.header("Range", &format!("bytes={have}-"));
-    }
-    let response = match request.call() {
-        Ok(response) => response,
-        Err(error) => return Err(format!("下载失败（网络不通？）：{error}")),
+    let mut have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    let response = {
+        let mut req = agent
+            .get(&url)
+            .header("User-Agent", &format!("ArchType/{}", Config::version()));
+        if have > 0 {
+            req = req.header("Range", &format!("bytes={have}-"));
+        }
+        match req.call() {
+            Ok(response) => response,
+            Err(ureq::Error::StatusCode(416)) if have > 0 => {
+                // 上次 .part 已经下满但校验/移动失败时服务器返回 416：删掉残片从头重下
+                let _ = fs::remove_file(&part);
+                have = 0;
+                agent
+                    .get(&url)
+                    .header("User-Agent", &format!("ArchType/{}", Config::version()))
+                    .call()
+                    .map_err(|error| format!("下载失败（网络不通？）：{error}"))?
+            }
+            Err(error) => return Err(format!("下载失败（网络不通？）：{error}")),
+        }
     };
     let resumed = have > 0 && response.status().as_u16() == 206;
     // 进度要有总大小：续传时是「已有 + 本次」，否则就是 Content-Length
@@ -3357,6 +3469,61 @@ fn lexicon_download_work() -> Result<String, String> {
 static LEXICON_DATA: LazyLock<Mutex<Option<std::sync::Arc<String>>>> =
     LazyLock::new(|| Mutex::new(None));
 
+fn invalidate_lexicon_cache() {
+    if let Ok(mut cache) = LEXICON_DATA.lock() {
+        *cache = None;
+    }
+}
+
+/// 跨平台查找内置数据文件（lexicon.tsv / nnlm.bin），覆盖 Linux（含 NixOS XDG_DATA_DIRS
+/// 与可执行文件相对 share 目录）、macOS（.app/Contents/Resources）与 Windows 安装目录。
+fn data_file_candidates(filename: &str) -> Vec<String> {
+    let mut out = vec![join_path(&Config::data_dir(), filename)];
+    if let Some(install_dir) = windows_install_dir() {
+        out.push(join_path(&install_dir, filename));
+    }
+    if on_macos() {
+        if let Ok(exe) = std::env::current_exe() {
+            // ArchType.app/Contents/Resources/ArchType 设置.app/Contents/MacOS/<exe>
+            for ancestor in exe.ancestors().skip(1).take(5) {
+                let candidate = ancestor.join(filename);
+                if candidate.is_file() {
+                    out.push(candidate.to_string_lossy().into_owned());
+                }
+                let res = ancestor.join("Resources").join(filename);
+                if res.is_file() {
+                    out.push(res.to_string_lossy().into_owned());
+                }
+            }
+        }
+        out.push(format!(
+            "{}/Library/Input Methods/ArchType.app/Contents/Resources/{filename}",
+            home()
+        ));
+        out.push(format!(
+            "/Library/Input Methods/ArchType.app/Contents/Resources/{filename}"
+        ));
+    }
+    if !on_windows() {
+        if let Ok(exe) = std::env::current_exe() {
+            // NixOS: /nix/store/.../lib/archtype/settings/<bin> 或 /nix/store/.../bin/<bin>
+            for ancestor in exe.ancestors().skip(1).take(4) {
+                let candidate = ancestor.join("share").join("archtype").join(filename);
+                if candidate.is_file() {
+                    out.push(candidate.to_string_lossy().into_owned());
+                }
+            }
+        }
+        if let Ok(xdg_dirs) = std::env::var("XDG_DATA_DIRS") {
+            for dir in xdg_dirs.split(':').filter(|d| !d.is_empty()) {
+                out.push(format!("{}/archtype/{filename}", dir.trim_end_matches('/')));
+            }
+        }
+        out.push(format!("/usr/share/archtype/{filename}"));
+    }
+    out
+}
+
 /// 懒加载词库：尝试候选路径直到找到。命中缓存时返回共享引用，不复制整份词库。
 fn load_lexicon() -> Option<std::sync::Arc<String>> {
     if let Ok(cache) = LEXICON_DATA.lock()
@@ -3369,18 +3536,12 @@ fn load_lexicon() -> Option<std::sync::Arc<String>> {
     if let Ok(env_lex) = std::env::var("ARCHTYPE_LEXICON")
         && !env_lex.is_empty()
     {
-        candidates.push(env_lex);
+        candidates.push(expand_tilde(&env_lex));
     }
     if !configured.trim().is_empty() {
-        candidates.push(configured.trim().to_string());
+        candidates.push(expand_tilde(configured.trim()));
     }
-    candidates.push(join_path(&Config::data_dir(), "lexicon.tsv"));
-    if let Some(install_dir) = windows_install_dir() {
-        candidates.push(join_path(&install_dir, "lexicon.tsv"));
-    }
-    if !on_windows() {
-        candidates.push("/usr/share/archtype/lexicon.tsv".to_string());
-    }
+    candidates.extend(data_file_candidates("lexicon.tsv"));
     for path in &candidates {
         if let Ok(text) = fs::read_to_string(path) {
             let data = std::sync::Arc::new(text);

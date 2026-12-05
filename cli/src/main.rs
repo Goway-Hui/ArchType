@@ -64,9 +64,13 @@ fn dispatch(args: &[String]) -> i32 {
     if flag("--export-log") {
         return export_log(args);
     }
-    if args.is_empty() {
+    if args.is_empty() || (args.len() == 2 && args[0] == "--page" && !args[1].starts_with("--")) {
         // 图形界面在 NSH 打的 archtype-settings 里（桌面入口通常直接指它）
-        let status = std::process::Command::new("archtype-settings").status();
+        let mut cmd = std::process::Command::new("archtype-settings");
+        if args.len() == 2 {
+            cmd.arg("--page").arg(&args[1]);
+        }
+        let status = cmd.status();
         match status {
             Ok(status) => return status.code().unwrap_or(0),
             Err(_) => {
@@ -92,10 +96,19 @@ fn value_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 
 fn export_log(args: &[String]) -> i32 {
     let position = args.iter().position(|arg| arg == "--export-log");
-    let target = position
-        .and_then(|at| args.get(at + 1))
-        .map(String::as_str)
-        .unwrap_or("-");
+    let given = position.and_then(|at| args.get(at + 1)).map(String::as_str);
+    let default_name;
+    let target = match given {
+        Some(value) => value,
+        None => {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            default_name = format!("archtype-log-{ts}.txt");
+            default_name.as_str()
+        }
+    };
     let text = diagnostics::collect();
     if target == "-" {
         print!("{text}");
@@ -122,6 +135,7 @@ fn print_help() {
     println!(
         "用法：archtype-config [选项]\n\
          \n\
+         --page <页面>                                    打开「ArchType 设置」并跳到指定页（general/input/emoji/voice/translate/words/stats/update）\n\
          --setup [--yes] [--no-im-config] [--no-restart]  一键设置：切到 fcitx5、写好输入法列表\n\
          --add-to-group [--restart]                       把 ArchType 加进当前输入法列表\n\
          --restart-fcitx                                  重启 fcitx5\n\

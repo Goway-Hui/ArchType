@@ -107,8 +107,8 @@ impl LangBarInner {
         match id {
             MENU_TOGGLE_MODE => self.request_toggle(),
             MENU_OPEN_SETTINGS => launch_settings(None),
-            MENU_OPEN_CUSTOM_WORDS => launch_settings(Some("--page custom-words")),
-            MENU_CHECK_UPDATE => launch_settings(Some("--page about")),
+            MENU_OPEN_CUSTOM_WORDS => launch_settings(Some("--page words")),
+            MENU_CHECK_UPDATE => launch_settings(Some("--page update")),
             _ => {}
         }
     }

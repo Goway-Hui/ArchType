@@ -108,6 +108,8 @@ pub struct State {
     /// 当前正在等 wake_after_ms 的输入框
     active_context: RefCell<Option<ITfContext>>,
     wake_deadline_ms: Cell<u64>,
+    /// Shift 按住期间是否触发了未拦截的修饰组合键（如 Shift+Alt / Shift+Win+S / Shift+Ctrl），避免松开误切中英
+    shift_cancelled: Cell<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -151,6 +153,7 @@ impl State {
             message_window: Cell::new(HWND::default()),
             active_context: RefCell::new(None),
             wake_deadline_ms: Cell::new(0),
+            shift_cancelled: Cell::new(false),
         }
     }
 
@@ -229,12 +232,13 @@ impl State {
     fn clear_compositions(self: Rc<Self>) {
         let keys: Vec<isize> = self.compositions.borrow().keys().copied().collect();
         for key in keys {
-            let Some(context) = self.active_context.borrow().clone() else {
+            let active = self.active_context.borrow().clone();
+            let Some(context) = active.filter(|c| context_key(c) == key) else {
+                // 非当前活动上下文的陈旧条目：从表里移除，避免 CompositionSink -> Rc<State> 滞留
+                self.compositions.borrow_mut().remove(&key);
+                self.composition_sinks.borrow_mut().remove(&key);
                 continue;
             };
-            if context_key(&context) != key {
-                continue;
-            }
             let Some(frame) = self
                 .input
                 .borrow_mut()
@@ -825,6 +829,9 @@ impl KeySink {
 
         // Win+* 全部放行给系统（Win+Space / Win+V / Win+D 等绝不拦截）
         if mods.contains(Modifiers::SUPER) {
+            if mods.contains(Modifiers::SHIFT) {
+                self.state.shift_cancelled.set(true);
+            }
             return false;
         }
 
@@ -840,7 +847,21 @@ impl KeySink {
 
         // Shift 单击/双击切换中英（无论中英文模式都要观察 Shift）
         if shift_keysym(vk).is_some() {
+            if down {
+                let other_mod = mods.contains(Modifiers::CTRL)
+                    || mods.contains(Modifiers::ALT)
+                    || mods.contains(Modifiers::SUPER);
+                self.state.shift_cancelled.set(other_mod);
+            }
             return true;
+        }
+
+        // 若 Shift 正在按住，按了其他未拦截的修饰键（如 Shift+Alt / Shift+Ctrl）须取消本次 Shift 切换
+        if down
+            && mods.contains(Modifiers::SHIFT)
+            && (mods.contains(Modifiers::CTRL) || mods.contains(Modifiers::ALT))
+        {
+            self.state.shift_cancelled.set(true);
         }
 
         let (active_ui, pending_pairs, mode) = {
@@ -1164,7 +1185,11 @@ impl KeySink {
             return Ok(FALSE);
         };
         ensure_input(&self.state);
-        let mods = current_modifiers();
+        let mut mods = current_modifiers();
+        if self.state.shift_cancelled.replace(false) {
+            // 带上 CTRL 位交给会话清理 shift_down，但不触发单按 Shift 切中英文
+            mods.0 |= archtype_shell::keys::modifier::CTRL;
+        }
         let (frame, page) = {
             let mut input = self.state.input.borrow_mut();
             let Some(input) = input.as_mut() else {
@@ -1619,6 +1644,16 @@ fn handle_candidate_action(
                 let f = input.select(index);
                 if let Some(emoji) = input.last_choice_emoji() {
                     archtype_core::recent_emoji::remember(&emoji);
+                }
+                if let Some(text) = &f.commit {
+                    let sensitive = state.probe.get().sensitive;
+                    runtime().stats().record_commit(
+                        text,
+                        input.commit_source(),
+                        &input.commit_scheme(),
+                        input.last_choice_index(),
+                        sensitive,
+                    );
                 }
                 f
             }

@@ -30,21 +30,22 @@ pub fn collect() -> String {
             Some(version) => version,
         }
     ));
-    out.push_str(&format!("配置：{}\n", config::config_path()));
-    out.push_str(&format!("数据目录：{}\n", config::data_dir()));
+    out.push_str(&format!("配置：{}\n", fold_home(&config::config_path())));
+    out.push_str(&format!("数据目录：{}\n", fold_home(&config::data_dir())));
     let config_text = config::read(&config::config_path());
     if config_text.trim().is_empty() {
         out.push_str("\narchtype.conf：没有或为空\n");
     } else {
         out.push_str("\narchtype.conf：\n");
         for line in config_text.lines().take(200) {
-            out.push_str(&format!("  {line}\n"));
+            out.push_str(&format!("  {}\n", sanitize_config_line(line)));
         }
     }
     let log_path = format!("{}/archtype.log", log_dir());
     if let Ok(text) = std::fs::read_to_string(&log_path) {
         out.push_str(&format!(
-            "\n{log_path} 最后 100 行（去掉消息正文，只留时间/位置/标记）：\n"
+            "\n{} 最后 100 行（去掉消息正文，只留时间/位置/标记）：\n",
+            fold_home(&log_path)
         ));
         let lines: Vec<&str> = text.lines().collect();
         let start = lines.len().saturating_sub(100);
@@ -52,7 +53,33 @@ pub fn collect() -> String {
             out.push_str(&format!("  {}\n", mask_log_line(line)));
         }
     }
-    out
+    fold_home(&out)
+}
+
+fn fold_home(text: &str) -> String {
+    let home = config::home();
+    if home.is_empty() || home == "/" {
+        return text.to_string();
+    }
+    text.replace(&home, "~")
+}
+
+fn sanitize_config_line(line: &str) -> String {
+    if let Some((key, value)) = line.split_once('=') {
+        if key.trim().eq_ignore_ascii_case("TranslateBaseUrl") {
+            return format!("{key}={}", mask_url(value.trim()));
+        }
+    }
+    fold_home(line)
+}
+
+fn mask_url(url: &str) -> String {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        if let Some((_, host)) = rest.split_once('@') {
+            return format!("{scheme}://***@{host}");
+        }
+    }
+    url.to_string()
 }
 
 /// 诊断里的日志行：只留「时间 级别 文件:行 标记」，消息正文（可能含用户打的字）打码。

@@ -171,15 +171,20 @@ pub(crate) fn sample_clipboard_if_changed(last_seq: &Cell<u32>) {
     }
     last_seq.set(seq);
 
-    // 密码管理器（KeePass / 1Password / Bitwarden / Windows 剪贴板保护）设置的敏感格式：发现就跳过
-    static EXCLUDE_FORMATS: OnceLock<[u32; 3]> = OnceLock::new();
-    let exclude = EXCLUDE_FORMATS.get_or_init(|| unsafe {
+    // 密码管理器（KeePass / 1Password / Bitwarden / Windows 剪贴板保护）设置的敏感格式：
+    // - ExcludeClipboardContentFromMonitorProcessing / Clipboard Viewer Ignore：存在即跳过
+    // - CanIncludeInClipboardHistory：按微软规范携带 DWORD(0=禁止，1=允许)，仅在值为 0 时跳过
+    //   （Edge / Chrome / Windows Terminal / WinUI 普通复制常附带 DWORD(1)，不能只看格式是否存在）
+    static EXCLUDE_PRESENCE: OnceLock<[u32; 2]> = OnceLock::new();
+    static CAN_INCLUDE_FMT: OnceLock<u32> = OnceLock::new();
+    let exclude = EXCLUDE_PRESENCE.get_or_init(|| unsafe {
         [
             RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")),
-            RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
             RegisterClipboardFormatW(w!("Clipboard Viewer Ignore")),
         ]
     });
+    let can_include_fmt = *CAN_INCLUDE_FMT
+        .get_or_init(|| unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) });
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
             return;
@@ -191,6 +196,25 @@ pub(crate) fn sample_clipboard_if_changed(last_seq: &Cell<u32>) {
         }
         if OpenClipboard(HWND::default()).is_err() {
             return;
+        }
+        if can_include_fmt != 0 && IsClipboardFormatAvailable(can_include_fmt).is_ok() {
+            let disallowed = GetClipboardData(can_include_fmt)
+                .ok()
+                .is_some_and(|handle| {
+                    let hmem = HGLOBAL(handle.0);
+                    let ptr = GlobalLock(hmem) as *const u32;
+                    if ptr.is_null() {
+                        false
+                    } else {
+                        let allowed = *ptr != 0;
+                        let _ = GlobalUnlock(hmem);
+                        !allowed
+                    }
+                });
+            if disallowed {
+                let _ = CloseClipboard();
+                return;
+            }
         }
         let text = GetClipboardData(CF_UNICODETEXT).ok().and_then(|handle| {
             let hmem = HGLOBAL(handle.0);

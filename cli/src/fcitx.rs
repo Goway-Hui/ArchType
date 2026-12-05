@@ -48,14 +48,23 @@ pub fn group_info(group: &str) -> Option<GroupInfo> {
     Some(parse_group_info(&reply))
 }
 
+fn gvariant_quote(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
+    format!("'{escaped}'")
+}
+
 /// `SetInputMethodGroupInfo` 的回复；失败返回 false。
 pub fn set_group_info(group: &str, layout: &str, items: &[(String, String)]) -> bool {
     let list = items
         .iter()
-        .map(|(name, layout)| format!("('{name}', '{layout}')"))
+        .map(|(name, layout)| format!("({}, {})", gvariant_quote(name), gvariant_quote(layout)))
         .collect::<Vec<_>>()
         .join(", ");
-    let argument = format!("('{group}', '{layout}', [{list}])");
+    let argument = format!(
+        "({}, {}, [{list}])",
+        gvariant_quote(group),
+        gvariant_quote(layout)
+    );
     call("SetInputMethodGroupInfo", &[&argument]).is_some()
 }
 

@@ -124,6 +124,7 @@ const kindNames: Record<string, string> = {
 const sourceNames: Record<string, string> = {
   quanpin: "全拼",
   shuangpin: "双拼",
+  wubi: "五笔",
   english: "英文",
   translate: "互译",
 };
@@ -522,7 +523,12 @@ function App() {
   const current = signal(startPage);
 
   const layout = signal(Config.get("CandidateLayout") || "Horizontal");
-  const pageSize = signal(Number(Config.get("PageSize") || "9"));
+  const parsedPageSize = Number(Config.get("PageSize"));
+  const pageSize = signal(
+    Number.isFinite(parsedPageSize) && parsedPageSize >= 3 && parsedPageSize <= 9
+      ? Math.round(parsedPageSize)
+      : 9,
+  );
   const theme = signal(Config.stateGet("theme") || "system");
   const blue = signal(
     (Config.classicuiGet("Theme") || "").startsWith("archtype")
@@ -531,7 +537,7 @@ function App() {
   // 候选框自己的深浅色,和设置界面的主题互不影响。
   const candidateShade = signal(Config.stateGet("candidateShade") || "system");
   const fontSize = signal(Number(Config.fontSize() || "10"));
-  const inputScheme = signal(Config.get("InputScheme") || "Quanpin");
+  const inputScheme = signal(Config.initialInputScheme() || "Quanpin");
   const shuangpin = signal(Config.get("ShuangpinScheme") || "Ziranma");
   const typo = signal(boolOf(Config.get("TypoCorrection"), true));
   const shiftToggle = signal(Config.get("ShiftToggle") || "Both");
@@ -557,7 +563,8 @@ function App() {
   );
   const emojiSuggest = signal(boolOf(Config.get("EmojiSuggest"), true));
   const defaultEmojiKey = isLinux ? "Super+period" : "Control+period";
-  const emojiKey = signal(Config.get("EmojiKey") || defaultEmojiKey);
+  // 显式写了 EmojiKey=（不用快捷键）时保留空串，不要回退成默认快捷键
+  const emojiKey = signal(Config.hasKey("EmojiKey") ? Config.get("EmojiKey") : defaultEmojiKey);
   const emojiKeyPresets = isWindows
     ? windowsEmojiKeyItems
     : isMac
@@ -565,12 +572,22 @@ function App() {
       : emojiKeyItems;
   const voiceOn = signal(boolOf(Config.get("Voice"), true));
   const voiceKey = signal(Config.get("VoiceKey") || "Alt_R");
+  const platformVoiceKeyItems = isMac
+    ? voiceKeyItems.filter((item) => item.value !== "Menu")
+    : voiceKeyItems;
   const voiceCopy = signal(boolOf(Config.get("VoiceCopy"), false));
   const micDevice = signal(Config.get("MicDevice") || "");
   const voiceModel = signal(Config.voiceModel());
   const translateOn = signal(boolOf(Config.get("Translate"), false));
-  const translateLocal = signal(boolOf(Config.get("TranslateLocal"), true));
   const translateBase = signal(Config.get("TranslateBaseUrl") || "");
+  // spec: TranslateLocal 缺失时，若已配 TranslateBaseUrl 则默认 false（在线服务），否则默认 true（本地）
+  const translateLocal = signal(
+    Config.hasKey("TranslateLocal")
+      ? boolOf(Config.get("TranslateLocal"), true)
+      : translateBase().trim() === "",
+  );
+  const translateLlamaServer = signal(Config.get("TranslateLlamaServer") || "");
+  const localDownloadSupported = Config.localDownloadSupported();
   const translateTarget = signal(Config.get("TranslateTarget") || "en");
   const customWords = signal(Config.customWords());
   const translateModel = signal(Config.get("TranslateModel") || "");
@@ -636,8 +653,14 @@ function App() {
     if (localMissing() === "ready") return "模型和运行程序都已就绪";
     const missing = localMissing();
     if (missing === "model") return "还差模型（约 1.1 GB）";
-    if (missing === "llama") return "还差运行程序（约 23 MB）";
-    return "要下载模型（约 1.1 GB）和运行程序（约 23 MB），翻译时占 1.5 GB 左右内存";
+    if (missing === "llama") {
+      return localDownloadSupported
+        ? "还差运行程序（约 23 MB）"
+        : "模型已就绪；当前平台请先安装 llama.cpp 并填写下方 llama-server 路径或加入 PATH";
+    }
+    return localDownloadSupported
+      ? "要下载模型（约 1.1 GB）和运行程序（约 23 MB），翻译时占 1.5 GB 左右内存"
+      : "当前平台暂无内置 llama-server 下载包，请先安装 llama.cpp 并填写下方路径或加入 PATH，再下载模型（约 1.1 GB）";
   });
   const voiceModelSubtitle = computed(() => {
     const state = voiceState();
@@ -699,10 +722,11 @@ function App() {
   const trendTotal = computed(() =>
     summary().recent.reduce((sum, day) => sum + day.chars, 0),
   );
-  // 方案页:全拼来自 sources,其余是 schemes 里的双拼方案(旧版顺序,没用过的也列)。
+  // 方案页:全拼和五笔来自 sources,其余是 schemes 里的双拼方案(旧版顺序,没用过的也列)。
   const schemeChart = computed(() => {
     const rows = [
       { label: "全拼", value: summary().sources["quanpin"] ?? 0 },
+      { label: "五笔", value: summary().sources["wubi"] ?? 0 },
       ...["ziranma", "xiaohe", "microsoft", "sogou", "abc", "ziguang", "pinyinjiajia"].map(
         (key) => ({ label: schemeNames[key], value: summary().schemes[key] ?? 0 }),
       ),
@@ -773,8 +797,8 @@ function App() {
     return fcitxRunning() ? "fcitx5 正在运行" : "fcitx5 没在运行";
   });
   const fcitxHint = computed(() => {
-    if (isWindows) return "常用设置改完即生效；更换词库或整句模型需重开应用";
-    if (isMac) return "改了设置会自动生效";
+    if (isWindows) return "改完自动热重载（切词库与整句模型也在后台自动生效）";
+    if (isMac) return "改完自动热重载（切词库与整句模型也在后台自动生效）";
     return fcitxRunning()
       ? "ArchType 已加载，改了设置会自动生效"
       : "在桌面设置里让 fcitx5 启动后再打字";
@@ -799,9 +823,8 @@ function App() {
   };
 
   const wanxiangPath = signal(Config.lexiconWanxiangPath());
-  // 先给空状态：lexiconState() 内部会同步 curl 拉最新版本，别拖住首帧
-  const lexiconRaw = signal("{}");
-  setTimeout(() => lexiconRaw.set(Config.lexiconState()), 16);
+  // lexiconState() 纯本地读取不阻塞，后台静默查一次最新版本号
+  const lexiconRaw = signal(Config.lexiconState());
   const lexiconBusyState = signal(Config.lexiconDownloadState());
   const lexiconProgress = signal(Config.lexiconDownloadProgress());
   const lexiconData = computed(() => {
@@ -1086,6 +1109,10 @@ function App() {
       if (state.startsWith("done:") || state.startsWith("error:")) stopUpdatePoll();
     }, 400);
   };
+  const updateInstallBusy = computed(() => {
+    const state = updateInstallState();
+    return state === "downloading" || state === "verifying" || state === "installing";
+  });
   const installStatusText = computed(() => {
     const state = updateInstallState();
     if (state === "downloading") {
@@ -1461,17 +1488,19 @@ function App() {
                     <Toggle checked={blue()} onChange={(on) => applyBlue(on)} />
                   </Row>
                 ) : null}
-                <Row title="候选框深浅" subtitle="候选框自己的浅色 / 深色，和上面的界面主题分开">
-                  <SelectBox
-                    items={candidateShadeItems}
-                    value={candidateShade()}
-                    onChange={(value) => {
-                      candidateShade.set(value);
-                      Config.stateSet("candidateShade", value);
-                      if (isLinux) applyCandidateTheme();
-                    }}
-                  />
-                </Row>
+                {!isMac ? (
+                  <Row title="候选框深浅" subtitle="候选框自己的浅色 / 深色，和上面的界面主题分开">
+                    <SelectBox
+                      items={candidateShadeItems}
+                      value={candidateShade()}
+                      onChange={(value) => {
+                        candidateShade.set(value);
+                        Config.stateSet("candidateShade", value);
+                        if (isLinux) applyCandidateTheme();
+                      }}
+                    />
+                  </Row>
+                ) : null}
                 <Row title="候选字号" subtitle={`${isLinux ? "8" : "10"}–32 磅，改了马上生效`}>
                   <StepInput
                     value={fontSize()}
@@ -2289,7 +2318,7 @@ function App() {
                 </Row>
                 <Row title="语音键">
                   <SelectBox
-                    items={voiceKeyItems}
+                    items={platformVoiceKeyItems}
                     value={voiceKey()}
                     onChange={(value) => {
                       voiceKey.set(value);
@@ -2573,18 +2602,36 @@ function App() {
                   <Text style={{ color: ui().muted, fontSize: 12 }}>离线翻译模型</Text>
                   <Card>
                     <Row title="翻译模型" subtitle={localSubtitle()}>
-                      <SmallButton
-                        title={downloadButtonTitle(localBusy(), localMissing() === "ready")}
-                        tone={localMissing() === "ready" || localBusy() ? "plain" : "accent"}
-                        onPress={
-                          localBusy()
-                            ? cancelLocal
-                            : localMissing() === "ready"
-                              ? deleteLocal
-                              : downloadLocal
-                        }
-                      />
+                      {localMissing() === "llama" && !localDownloadSupported ? null : (
+                        <SmallButton
+                          title={downloadButtonTitle(localBusy(), localMissing() === "ready")}
+                          tone={localMissing() === "ready" || localBusy() ? "plain" : "accent"}
+                          onPress={
+                            localBusy()
+                              ? cancelLocal
+                              : localMissing() === "ready"
+                                ? deleteLocal
+                                : downloadLocal
+                          }
+                        />
+                      )}
                     </Row>
+                    {!localDownloadSupported || translateLlamaServer() !== "" ? (
+                      <Row
+                        title="llama-server 路径"
+                        subtitle="留空则从 PATH 或内置目录自动查找"
+                      >
+                        <InputBox
+                          value={translateLlamaServer()}
+                          placeholder={isWindows ? "例如：C:\\llama\\llama-server.exe" : "例如：/usr/bin/llama-server"}
+                          onChange={(value) => {
+                            translateLlamaServer.set(value);
+                            save("TranslateLlamaServer", value.trim());
+                            localMissing.set(Config.localMissing());
+                          }}
+                        />
+                      </Row>
+                    ) : null}
                   </Card>
                   <Text style={{ color: ui().muted, fontSize: 12 }}>
                     模型属于腾讯，用的是《腾讯混元社区许可协议》：不适用于欧盟、英国和韩国境内，月活超过 1 亿的产品要另外向腾讯申请。模型从 Hugging Face 下载，ArchType 不分发它。
@@ -2607,7 +2654,7 @@ function App() {
                 <Row title="编码" subtitle="拼音（空格分开音节），也可以是 mail 这类字母">
                   <InputBox
                     value={customPinyin()}
-                    placeholder="例如：a r c h"
+                    placeholder="例如：arch 或 ni hao"
                     onChange={onCustomPinyinChange}
                   />
                 </Row>
@@ -2684,7 +2731,11 @@ function App() {
                   }
                 >
                   {updatePlanData()?.can_install ? (
-                    <SmallButton title="下载并安装" tone="accent" onPress={startUpdateInstall} />
+                    updateInstallBusy() ? (
+                      <SmallButton title="取消" onPress={() => Config.updateInstallCancel()} />
+                    ) : (
+                      <SmallButton title="下载并安装" tone="accent" onPress={startUpdateInstall} />
+                    )
                   ) : updateTag() !== "" && updateUrl() ? (
                     <SmallButton
                       title="打开安装说明"

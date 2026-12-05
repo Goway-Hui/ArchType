@@ -54,7 +54,8 @@ fn check_update() {
         return;
     }
     let _ = config::state_set("update_checked", &now.to_string());
-    let Some(tag) = net::latest_release_tag() else {
+    let include_beta = config::get("BetaUpdates") == "True";
+    let Some(tag) = net::latest_release_tag_with_beta(include_beta) else {
         return;
     };
     if config::state_get("update_notified") == tag {
@@ -103,15 +104,8 @@ pub fn tasks() -> i32 {
     0
 }
 
-fn version_tuple(text: &str) -> Vec<u64> {
-    text.split(|c: char| !c.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.parse::<u64>().ok())
-        .collect()
-}
-
 fn newer_version(candidate: &str, current: &str) -> bool {
-    version_tuple(candidate) > version_tuple(current)
+    net::is_newer_version(candidate, current)
 }
 
 #[cfg(test)]
@@ -121,6 +115,7 @@ mod tests {
     #[test]
     fn compares_versions() {
         assert!(newer_version("0.6.2", "0.6.1"));
+        assert!(newer_version("0.9.7", "0.9.7-beta.1"));
         assert!(!newer_version("0.6.1", "0.6.1"));
         assert!(!newer_version("0.5.9", "0.6.1"));
     }

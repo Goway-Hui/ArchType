@@ -57,6 +57,8 @@ $msiVersion = ($numericParts[0..2] -join '.')
 $activeSetupVersion = ($numericParts[0..3] -join ',')
 
 $msi = Join-Path (Resolve-Path $OutDir).Path "ArchType-$Version-x64.msi"
+$hasNnlm = if (Test-Path (Join-Path $data "nnlm.bin") -PathType Leaf) { "1" } else { "0" }
+$hasManifest = if (Test-Path (Join-Path $data "DATA-MANIFEST") -PathType Leaf) { "1" } else { "0" }
 
 # 每个 -d 的值都要单独引用：路径里有空格、或者写成 (Get-Location).Path 时，
 # PowerShell 会把括号当字面量传给 wix，wix 就把它当成输入文件了
@@ -66,6 +68,8 @@ wix build -arch x64 -o "$msi" `
     -d "SourceDir=$source" `
     -d "DataDir=$data" `
     -d "RepoDir=$repo" `
+    -d "HasNnlm=$hasNnlm" `
+    -d "HasManifest=$hasManifest" `
     $wixArgs `
     "windows/ArchType.wxs"
 if ($LASTEXITCODE -ne 0) { throw "wix build 失败" }

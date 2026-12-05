@@ -176,13 +176,37 @@ static gboolean tick_cb(gpointer data) {
     o->opacity += (o->opacity_target - o->opacity) * (1 - exp(-14 * dt));
     if (o->state == ST_HIDE && o->opacity < 0.02) {
         o->opacity = 0;
+        gtk_widget_set_opacity(GTK_WIDGET(o->win), 0);
         gtk_widget_set_visible(GTK_WIDGET(o->win), FALSE);
+        // 完全收起后停止 60 FPS 定时器，避免后台常驻时无谓唤醒 CPU
+        o->tick_id = 0;
+        o->last_frame_us = 0;
+        return G_SOURCE_REMOVE;
     }
     gtk_widget_set_opacity(GTK_WIDGET(o->win), o->opacity);
 
     gtk_widget_queue_draw(o->mic);
     gtk_widget_queue_draw(o->wave);
     return G_SOURCE_CONTINUE;
+}
+
+static void ensure_tick(Overlay *o) {
+    if (!o->tick_id) {
+        o->last_frame_us = 0;
+        o->tick_id = g_timeout_add(16, tick_cb, o);
+    }
+}
+
+/// 在 GdkSurface 真正就绪后应用空输入区域，确保 GTK4 layer-shell 窗口真正鼠标穿透。
+static void apply_click_through(GtkWidget *widget, gpointer data) {
+    (void)data;
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
+    if (!surface) {
+        return;
+    }
+    cairo_region_t *empty = cairo_region_create();
+    gdk_surface_set_input_region(surface, empty);
+    cairo_region_destroy(empty);
 }
 
 /// 点落在哪块屏；不在任何屏上返回 NULL（调用方再回退）。
@@ -223,10 +247,16 @@ static GdkMonitor *monitor_by_name(GdkDisplay *display, const char *name) {
 static const char *focused_output_name(void) {
     static char name[64];
     static gint64 cached_at;
+    static gboolean has_cache;
     gint64 now = g_get_monotonic_time();
-    if (name[0] && now - cached_at < 1 * G_USEC_PER_SEC) {
+    // 命中时缓存 1 秒；非 niri 桌面未命中时负缓存 5 秒，避免 50ms 一次同步 fork 阻塞 UI
+    gint64 ttl = name[0] ? (1 * G_USEC_PER_SEC) : (5 * G_USEC_PER_SEC);
+    if (has_cache && now - cached_at < ttl) {
         return name;
     }
+    cached_at = now;
+    has_cache = TRUE;
+    name[0] = 0;
     FILE *pipe = popen("niri msg --json focused-output 2>/dev/null", "r");
     if (!pipe) {
         return name;
@@ -244,7 +274,6 @@ static const char *focused_output_name(void) {
             size_t n = (size_t)(end - found);
             memcpy(name, found, n);
             name[n] = 0;
-            cached_at = now;
         }
     }
     return name;
@@ -301,6 +330,7 @@ static void place(Overlay *o) {
 
     gtk_layer_set_margin(o->win, GTK_LAYER_SHELL_EDGE_LEFT, x - geo.x);
     gtk_layer_set_margin(o->win, GTK_LAYER_SHELL_EDGE_TOP, y - geo.y);
+    g_object_unref(monitor);
 }
 
 static void hide_now(Overlay *o) {
@@ -355,7 +385,9 @@ static void on_state(Overlay *o, guint32 state, const char *label, int level,
     o->level_target = state == ST_LISTENING ? level_to_voice(level) : 0;
 
     gtk_widget_set_visible(GTK_WIDGET(o->win), TRUE);
+    apply_click_through(GTK_WIDGET(o->win), NULL);
     o->opacity_target = 1;
+    ensure_tick(o);
     place(o);
     if (state == ST_DONE) {
         o->hide_id = g_timeout_add(350, hide_cb, o);
@@ -480,19 +512,15 @@ static void activate(GtkApplication *app, gpointer data) {
     gtk_style_context_add_provider_for_display(gtk_widget_get_display(GTK_WIDGET(o->win)),
                                                GTK_STYLE_PROVIDER(css),
                                                GTK_STYLE_PROVIDER_PRIORITY_USER);
+    g_object_unref(css);
 
-    // 指针穿透：只显示，不接收点击
-    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(o->win));
-    if (surface) {
-        cairo_region_t *empty = cairo_region_create();
-        gdk_surface_set_input_region(surface, empty);
-        cairo_region_destroy(empty);
-    }
+    // 指针穿透：等 realize / map 时 GdkSurface 创建后再设置空输入区域，真正放行鼠标点击
+    g_signal_connect(o->win, "realize", G_CALLBACK(apply_click_through), NULL);
+    g_signal_connect(o->win, "map", G_CALLBACK(apply_click_through), NULL);
 
     gtk_widget_set_visible(GTK_WIDGET(o->win), FALSE);
     o->opacity_target = 0;
-
-    o->tick_id = g_timeout_add(16, tick_cb, o);
+    o->tick_id = 0;
 
     g_bus_own_name(G_BUS_TYPE_SESSION, BUS_NAME, G_BUS_NAME_OWNER_FLAGS_NONE,
                    NULL, on_name_acquired, on_name_lost, o, NULL);

@@ -14,7 +14,7 @@
   <Package Name="ArchType" Manufacturer="ArchType" Version="$(var.Version)"
            UpgradeCode="7C2B6D1E-9F4A-4C3B-8E21-5A6D7F0C9B12"
            Scope="perMachine" Compressed="yes">
-    <MajorUpgrade DowngradeErrorMessage="已经装了更新的 ArchType。" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="已经装了更新的 ArchType。" />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="ArchTypeIcon" SourceFile="$(var.RepoDir)\icons\windows\archtype.ico" />
     <Property Id="ARPPRODUCTICON" Value="ArchTypeIcon" />
@@ -62,7 +62,7 @@
         <Directory Id="NshDir" Name="nsh" />
         <?endif?>
 
-        <!-- 词库与语言模型（和 Linux/macOS 安装包同一份数据） -->
+        <!-- 词库与语言模型（和 Linux/macOS 安装包同一份数据）及开源许可证/署名文件 -->
         <Component Id="DataFiles" Guid="5D8B2A41-6C3F-4E9D-A128-7B4F0C6E3D92">
           <File Id="lexicon" Source="$(var.DataDir)\lexicon.tsv" KeyPath="yes" />
           <File Id="english" Source="$(var.DataDir)\english.txt" />
@@ -70,7 +70,19 @@
           <!-- 简繁对照表不在 dist/data 里（data 任务不复制），直接取仓库里的 core/data/s2t.tsv -->
           <File Id="s2t" Source="$(var.RepoDir)\core\data\s2t.tsv" />
           <File Id="wubi" Source="$(var.DataDir)\wubi86.tsv" />
+          <?if $(var.HasNnlm) = "1" ?>
           <File Id="nnlm" Source="$(var.DataDir)\nnlm.bin" />
+          <?endif?>
+          <?if $(var.HasManifest) = "1" ?>
+          <File Id="data_manifest" Source="$(var.DataDir)\DATA-MANIFEST" />
+          <?endif?>
+          <File Id="license_mit" Source="$(var.RepoDir)\LICENSE-MIT" />
+          <File Id="license_apache" Source="$(var.RepoDir)\LICENSE-APACHE" />
+          <File Id="data_source" Source="$(var.DataDir)\SOURCE.txt" Name="DATA-SOURCE.txt" />
+          <File Id="license_rime_ice" Source="$(var.DataDir)\LICENSE" Name="LICENSE.rime-ice" />
+          <File Id="license_rime_wubi" Source="$(var.DataDir)\WUBI-LICENSE" Name="LICENSE.rime-wubi" />
+          <File Id="wubi_authors" Source="$(var.DataDir)\WUBI-AUTHORS" />
+          <File Id="wubi_source" Source="$(var.DataDir)\WUBI-SOURCE.txt" />
         </Component>
 
         <!-- 32 位视图（WOW6432Node）的 COM、分类、CTF 与安装目录注册 -->
@@ -87,6 +99,16 @@
             <RegistryKey Key="Implemented Categories\{34745C63-B2F0-4784-8B67-5E12C8701A31}"
                          ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Implemented Categories\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{49D2F9CE-1F5E-11D7-A6D3-00065B84435C}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{49D2F9CF-1F5E-11D7-A6D3-00065B84435C}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{CCF05DD7-4A87-11D7-A6E2-00065B84435C}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{046B8C80-1647-40F7-9B21-B93B81AABC1B}"
                          ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
           </RegistryKey>
           <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}">
@@ -133,6 +155,16 @@
             <RegistryKey Key="Implemented Categories\{34745C63-B2F0-4784-8B67-5E12C8701A31}"
                          ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Implemented Categories\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{49D2F9CE-1F5E-11D7-A6D3-00065B84435C}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{49D2F9CF-1F5E-11D7-A6D3-00065B84435C}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{CCF05DD7-4A87-11D7-A6E2-00065B84435C}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{046B8C80-1647-40F7-9B21-B93B81AABC1B}"
                          ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
           </RegistryKey>
           <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}">

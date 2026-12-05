@@ -339,7 +339,20 @@ pub fn show(page: &Page, caret: RECT, on_action: Box<dyn Fn(CandidateAction)>) {
         window.on_action = Some(on_action);
 
         let max_w = (right - left - 16).max(200);
-        let width = ((window.layout.size.0 * scale).ceil().max(1.0) as i32).min(max_w);
+        let natural_w = (window.layout.size.0 * scale).ceil().max(1.0) as i32;
+        let width = natural_w.min(max_w);
+        if width < natural_w {
+            // 窗口被屏幕宽度夹紧时把 ‹/› 翻页按钮同步收回可见右缘，避免被裁切出窗外
+            let clamped_dip = width as f64 / scale;
+            let next_x = (clamped_dip - PADDING_X - NAV_BUTTON_W).max(PADDING_X);
+            let prev_x = (next_x - NAV_BUTTON_W - 2.0).max(PADDING_X);
+            if let Some(ref mut r) = window.layout.next_rect {
+                r.0 = next_x;
+            }
+            if let Some(ref mut r) = window.layout.prev_rect {
+                r.0 = prev_x;
+            }
+        }
         let height = (window.layout.size.1 * scale).ceil().max(1.0) as i32;
         let gap = (6.0 * scale).round() as i32;
 
@@ -1248,6 +1261,21 @@ fn paint_gdi(window: &CandidateWindow) {
                 + label_y_off;
             let _ = TextOutW(mem, (PADDING_X * scale) as i32, y as i32, &utf16(text));
             let _ = SelectObject(mem, old);
+        }
+
+        // GDI 回退同样绘制 ‹ / › 翻页按钮，与点击命中区对齐
+        for (glyph, rect) in [
+            ("‹", window.layout.prev_rect),
+            ("›", window.layout.next_rect),
+        ] {
+            if let Some((rx, ry, rw, rh)) = rect {
+                let old = SelectObject(mem, HGDIOBJ(label_font.0));
+                let _ = SetTextColor(mem, colorref(pal.muted));
+                let gx = (rx + rw * 0.3) * scale;
+                let gy = (ry + rh * 0.15) * scale;
+                let _ = TextOutW(mem, gx as i32, gy as i32, &utf16(glyph));
+                let _ = SelectObject(mem, old);
+            }
         }
 
         let _ = DeleteObject(HGDIOBJ(main_font.0));
