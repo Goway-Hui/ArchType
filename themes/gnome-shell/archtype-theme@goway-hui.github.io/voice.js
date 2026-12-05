@@ -424,7 +424,10 @@ export class VoiceOverlay {
         this._paletteCheckedUs = now;
         let pink = false;
         try {
-            const path = GLib.build_filenamev([GLib.get_user_config_dir(), 'archtype', 'state.json']);
+            const stateDir = typeof GLib.get_user_state_dir === 'function'
+                ? GLib.get_user_state_dir()
+                : GLib.build_filenamev([GLib.get_home_dir(), '.local', 'state']);
+            const path = GLib.build_filenamev([stateDir, 'archtype', 'state.json']);
             const [ok, bytes] = GLib.file_get_contents(path);
             if (ok && bytes) {
                 const text = new TextDecoder().decode(bytes);

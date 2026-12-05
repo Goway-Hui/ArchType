@@ -98,7 +98,8 @@ static double level_to_voice(int level) {
     return clampd(1.6 * pow(v, 0.9), 0, 1);
 }
 
-/// 读取 ~/.config/archtype/state.json 的 "palette" 字段（1 秒缓存），支持蓝白/粉白实时切换。
+/// 读取 $XDG_STATE_HOME/archtype/state.json（默认 ~/.local/state/archtype/state.json）的 "palette" 字段（1 秒缓存），
+/// 与 settings-nsh 的 state_home() 保持一致，支持蓝白/粉白实时切换。
 static void refresh_palette(Overlay *o) {
     gint64 now = g_get_monotonic_time();
     if (o->palette_checked_us && now - o->palette_checked_us < G_USEC_PER_SEC) {
@@ -107,9 +108,17 @@ static void refresh_palette(Overlay *o) {
     o->palette_checked_us = now;
 
     gboolean pink = FALSE;
-    const char *cfg = g_get_user_config_dir();
-    if (cfg && *cfg) {
-        char *path = g_build_filename(cfg, "archtype", "state.json", NULL);
+    const char *state_dir = g_getenv("XDG_STATE_HOME");
+    char *path = NULL;
+    if (state_dir && *state_dir) {
+        path = g_build_filename(state_dir, "archtype", "state.json", NULL);
+    } else {
+        const char *home = g_get_home_dir();
+        if (home && *home) {
+            path = g_build_filename(home, ".local", "state", "archtype", "state.json", NULL);
+        }
+    }
+    if (path) {
         char *contents = NULL;
         if (g_file_get_contents(path, &contents, NULL, NULL) && contents) {
             const char *p = strstr(contents, "\"palette\"");

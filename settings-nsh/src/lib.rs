@@ -1481,7 +1481,7 @@ impl Config {
         if on_macos() || on_windows() {
             return true;
         }
-        std::process::Command::new("gdbus")
+        let ok = std::process::Command::new("gdbus")
             .args([
                 "call",
                 "--session",
@@ -1500,7 +1500,36 @@ impl Config {
                     .status()
                     .map(|s| s.success())
                     .unwrap_or(false)
-            })
+            });
+        // 若正在运行 Wayland/GTK4 语音浮条（如更新包后旧二进制还在驻留），顺带重启成新版。
+        // 注意 Linux /proc/<pid>/comm 截断到 15 字符，必须用 pgrep -f 匹配完整命令行。
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(out) = std::process::Command::new("pgrep")
+                .args(["-f", "(^|/)archtype-voice-overlay($| )"])
+                .output()
+                && out.status.success()
+            {
+                let pids: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                    .map(str::to_string)
+                    .collect();
+                if !pids.is_empty() {
+                    std::thread::spawn(move || {
+                        let _ = std::process::Command::new("kill").args(&pids).status();
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        let _ = std::process::Command::new("archtype-voice-overlay")
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn();
+                    });
+                }
+            }
+        }
+        ok
     }
 
     /// 版本行副标题：包管理器装的显示「X 管理的安装」，否则说明是源码安装。
