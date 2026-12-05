@@ -11,16 +11,22 @@ export function SmallButton(props: {
   tone?: "accent" | "soft" | "plain";
   disabled?: boolean;
 }) {
-  const tone = props.tone ?? "plain";
-  const bg = tone === "accent" ? ui().accent : tone === "soft" ? ui().accentSoft : ui().card;
-  const border = tone === "accent" ? ui().accent : tone === "soft" ? ui().sidebarBorder : ui().border;
-  const color = tone === "accent" ? "white" : tone === "soft" ? ui().accent : ui().text;
   return (
     <View
       style={{
-        backgroundColor: bg,
+        backgroundColor:
+          props.tone === "accent"
+            ? ui().accent
+            : props.tone === "soft"
+              ? ui().accentSoft
+              : ui().card,
         borderWidth: 1,
-        borderColor: border,
+        borderColor:
+          props.tone === "accent"
+            ? ui().accent
+            : props.tone === "soft"
+              ? ui().sidebarBorder
+              : ui().border,
         borderRadius: 8,
         opacity: props.disabled ? 0.5 : 1,
       }}
@@ -28,9 +34,14 @@ export function SmallButton(props: {
       <Button onPress={props.onPress} disabled={props.disabled}>
         <Text
           style={{
-            color,
+            color:
+              props.tone === "accent"
+                ? "white"
+                : props.tone === "soft"
+                  ? ui().accent
+                  : ui().text,
             fontSize: 13,
-            fontWeight: tone === "accent" ? "600" : "500",
+            fontWeight: props.tone === "accent" ? "600" : "500",
             paddingLeft: 13,
             paddingRight: 13,
             paddingTop: 5,
@@ -165,13 +176,10 @@ export function SubGroup(props: { children: JSX.Element }) {
 }
 
 export function Badge(props: { label: string; tone?: "accent" | "soft" | "muted" }) {
-  const tone = props.tone ?? "accent";
-  const bg = tone === "muted" ? ui().surfaceSoft : ui().accentSoft;
-  const color = tone === "muted" ? ui().muted : ui().accent;
   return (
     <View
       style={{
-        backgroundColor: bg,
+        backgroundColor: props.tone === "muted" ? ui().surfaceSoft : ui().accentSoft,
         borderRadius: 999,
         paddingLeft: 8,
         paddingRight: 8,
@@ -179,7 +187,15 @@ export function Badge(props: { label: string; tone?: "accent" | "soft" | "muted"
         paddingBottom: 2,
       }}
     >
-      <Text style={{ color, fontSize: 11, fontWeight: "600" }}>{props.label}</Text>
+      <Text
+        style={{
+          color: props.tone === "muted" ? ui().muted : ui().accent,
+          fontSize: 11,
+          fontWeight: "600",
+        }}
+      >
+        {props.label}
+      </Text>
     </View>
   );
 }
@@ -343,8 +359,6 @@ export function StepInput(props: {
   max: number;
   onChange: (value: number) => void;
 }) {
-  const atMin = props.value <= props.min;
-  const atMax = props.value >= props.max;
   return (
     <View
       style={{
@@ -362,11 +376,11 @@ export function StepInput(props: {
           height: 28,
           alignItems: "center",
           justifyContent: "center",
-          opacity: atMin ? 0.35 : 1,
+          opacity: props.value <= props.min ? 0.35 : 1,
         }}
       >
         <Button
-          disabled={atMin}
+          disabled={props.value <= props.min}
           onPress={() => props.onChange(Math.max(props.min, props.value - 1))}
         >
           <Text style={{ color: ui().text, fontSize: 15 }}>−</Text>
@@ -391,11 +405,11 @@ export function StepInput(props: {
           height: 28,
           alignItems: "center",
           justifyContent: "center",
-          opacity: atMax ? 0.35 : 1,
+          opacity: props.value >= props.max ? 0.35 : 1,
         }}
       >
         <Button
-          disabled={atMax}
+          disabled={props.value >= props.max}
           onPress={() => props.onChange(Math.min(props.max, props.value + 1))}
         >
           <Text style={{ color: ui().text, fontSize: 15 }}>+</Text>
@@ -427,45 +441,49 @@ export function RadioDot(props: { selected: boolean }) {
 }
 
 export function ProgressBar(props: { percent: number | null; phase?: number }) {
-  if (props.percent !== null) {
-    const pct = Math.max(0, Math.min(100, Math.round(props.percent)));
-    return (
-      <View
-        style={{
-          width: "100%",
-          height: 6,
-          borderRadius: 3,
-          backgroundColor: ui().divider,
-        }}
-      >
+  return (
+    <View style={{ width: "100%" }}>
+      {props.percent !== null ? (
         <View
           style={{
-            width: `${pct}%`,
+            width: "100%",
             height: 6,
             borderRadius: 3,
-            backgroundColor: ui().accent,
+            backgroundColor: ui().divider,
           }}
-        />
-      </View>
-    );
-  }
-  // 正在连接 / 未知总大小 / 授权安装阶段：往返滑动的占位条
-  const step = (props.phase ?? 0) % 14;
-  const left = step <= 7 ? step : 14 - step;
-  const right = 7 - left;
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        width: "100%",
-        height: 6,
-        borderRadius: 3,
-        backgroundColor: ui().divider,
-      }}
-    >
-      {left > 0 ? <View style={{ flex: left }} /> : null}
-      <View style={{ flex: 3, height: 6, borderRadius: 3, backgroundColor: ui().accent }} />
-      {right > 0 ? <View style={{ flex: right }} /> : null}
+        >
+          <View
+            style={{
+              width: `${Math.max(0, Math.min(100, Math.round(props.percent)))}%`,
+              height: 6,
+              borderRadius: 3,
+              backgroundColor: ui().accent,
+            }}
+          />
+        </View>
+      ) : (
+        (() => {
+          // 正在连接 / 未知总大小 / 授权安装阶段：往返滑动的占位条
+          const step = (props.phase ?? 0) % 14;
+          const left = step <= 7 ? step : 14 - step;
+          const right = 7 - left;
+          return (
+            <View
+              style={{
+                flexDirection: "row",
+                width: "100%",
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: ui().divider,
+              }}
+            >
+              {left > 0 ? <View style={{ flex: left }} /> : null}
+              <View style={{ flex: 3, height: 6, borderRadius: 3, backgroundColor: ui().accent }} />
+              {right > 0 ? <View style={{ flex: right }} /> : null}
+            </View>
+          );
+        })()
+      )}
     </View>
   );
 }

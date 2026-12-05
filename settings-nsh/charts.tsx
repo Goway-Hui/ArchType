@@ -45,27 +45,26 @@ export function heatColor(count: number, max: number): string {
 }
 
 export function KeyCap(props: { label: string; weight: number; count: number; max: number }) {
-  const level =
+  const level = () =>
     props.count <= 0 ? 0 : Math.max(1, Math.min(4, Math.ceil((props.count * 4) / props.max)));
-  const background = heatColor(props.count, props.max);
   return (
     <View
       style={{
         width: props.weight * 36 - 4,
         height: 32,
         borderRadius: 6,
-        backgroundColor: background,
+        backgroundColor: heatColor(props.count, props.max),
         borderWidth: 1,
-        borderColor: level >= 3 ? "transparent" : ui().divider,
+        borderColor: level() >= 3 ? "transparent" : ui().divider,
         alignItems: "center",
         justifyContent: "center",
       }}
     >
       <Text
         style={{
-          color: level >= 3 ? ui().heatOnAccent : ui().text,
+          color: level() >= 3 ? ui().heatOnAccent : ui().text,
           fontSize: 11,
-          fontWeight: level >= 3 ? "600" : "500",
+          fontWeight: level() >= 3 ? "600" : "500",
         }}
       >
         {props.label}
@@ -142,7 +141,6 @@ export function RatioChart(props: {
 
 /* 横条行：名称 + 横条 + 右侧次数。 */
 export function BarRow(props: { label: string; value: number; max: number; suffix: string }) {
-  const pct = props.max > 0 ? Math.min(100, Math.round((props.value / props.max) * 100)) : 0;
   return (
     <View
       style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingTop: 5, paddingBottom: 5 }}
@@ -151,7 +149,7 @@ export function BarRow(props: { label: string; value: number; max: number; suffi
       <View style={{ flex: 1, height: 8, borderRadius: 4, backgroundColor: ui().surfaceSoft }}>
         <View
           style={{
-            width: `${pct}%`,
+            width: `${props.max > 0 ? Math.min(100, Math.round((props.value / props.max) * 100)) : 0}%`,
             height: 8,
             borderRadius: 4,
             backgroundColor: ui().accent,
