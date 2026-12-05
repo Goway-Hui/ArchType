@@ -20,7 +20,7 @@ import {
   BarRow, KeyCap, KeyChip, Metric, RatioChart, formatNumber, heatColor, kindColors, sourceColors,
 } from "./charts";
 import {
-  Card, InputBox, RadioDot, Row, SelectBox, SmallButton, StepInput, Toggle, WindowButton,
+  Card, InputBox, ProgressBar, RadioDot, Row, SelectBox, SmallButton, StepInput, Toggle, WindowButton,
 } from "./ui";
 import {
   BILIBILI_URL, arrowKeyItems, biliModelItems, candidateShadeItems, emojiKeyItems, engineOf,
@@ -1077,6 +1077,7 @@ function App() {
   const updateRelease = signal("");
   const updateInstallState = signal("idle");
   const updateProgressText = signal("0/0");
+  const updatePulse = signal(0);
   let updatePoll: ReturnType<typeof setInterval> | null = null;
   const updatePlanData = computed(() => {
     const raw = updateRelease();
@@ -1101,17 +1102,34 @@ function App() {
   const startUpdateInstall = () => {
     if (!Config.updateInstallStart(updateRelease())) return;
     updateInstallState.set("downloading");
+    updateProgressText.set("0/0");
+    updatePulse.set(0);
     stopUpdatePoll();
     updatePoll = setInterval(() => {
       const state = Config.updateInstallState();
       updateInstallState.set(state);
       updateProgressText.set(Config.updateInstallProgress());
+      updatePulse.set(updatePulse() + 1);
       if (state.startsWith("done:") || state.startsWith("error:")) stopUpdatePoll();
-    }, 400);
+    }, 250);
   };
   const updateInstallBusy = computed(() => {
     const state = updateInstallState();
     return state === "downloading" || state === "verifying" || state === "installing";
+  });
+  const updateProgressPercent = computed<number | null>(() => {
+    const state = updateInstallState();
+    if (state === "downloading") {
+      const [doneText, totalText] = updateProgressText().split("/");
+      const done = Number(doneText) || 0;
+      const total = Number(totalText) || 0;
+      if (total > 0) {
+        return Math.min(100, Math.round((done / total) * 100));
+      }
+      return null;
+    }
+    if (state === "verifying") return 100;
+    return null;
   });
   const installStatusText = computed(() => {
     const state = updateInstallState();
@@ -1120,11 +1138,10 @@ function App() {
       const done = Number(doneText) || 0;
       const total = Number(totalText) || 0;
       if (total > 0) {
-        const percent = Math.min(100, Math.round((done / total) * 100));
-        return `正在下载… ${percent}%（${(done / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB）`;
+        return `正在下载… ${(done / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`;
       }
-      // 发布信息里没有文件大小时只说下载了多少，不显示假的百分比
-      return done > 0 ? `正在下载… ${(done / 1048576).toFixed(1)} MB` : "正在下载…";
+      // 发布信息与响应头还没拿到文件大小时只说下载了多少，不显示假的百分比
+      return done > 0 ? `正在下载… ${(done / 1048576).toFixed(1)} MB` : "正在连接并准备下载…";
     }
     if (state === "verifying") return "正在校验下载的文件…";
     if (state === "installing") return "等待授权，正在安装…";
@@ -2743,7 +2760,26 @@ function App() {
                     />
                   ) : null}
                 </Row>
-                {installStatusText() !== "" ? (
+                {updateInstallBusy() ? (
+                  <View style={{ paddingTop: 10, paddingBottom: 10, gap: 8 }}>
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12,
+                      }}
+                    >
+                      <Text style={{ color: ui().text, fontSize: 13 }}>{installStatusText()}</Text>
+                      {updateProgressPercent() !== null ? (
+                        <Text style={{ color: ui().accent, fontSize: 12, fontWeight: "700" }}>
+                          {updateProgressPercent()}%
+                        </Text>
+                      ) : null}
+                    </View>
+                    <ProgressBar percent={updateProgressPercent()} phase={updatePulse()} />
+                  </View>
+                ) : installStatusText() !== "" ? (
                   <Row
                     title={installStatusText()}
                     subtitle={

@@ -280,6 +280,50 @@ export function RadioDot(props: { selected: boolean }) {
   );
 }
 
+export function ProgressBar(props: { percent: number | null; phase?: number }) {
+  if (props.percent !== null) {
+    const pct = Math.max(0, Math.min(100, Math.round(props.percent)));
+    return (
+      <View
+        style={{
+          width: "100%",
+          height: 6,
+          borderRadius: 3,
+          backgroundColor: ui().border,
+        }}
+      >
+        <View
+          style={{
+            width: `${pct}%`,
+            height: 6,
+            borderRadius: 3,
+            backgroundColor: ui().accent,
+          }}
+        />
+      </View>
+    );
+  }
+  // 正在连接 / 未知总大小 / 授权安装阶段：往返滑动的占位条
+  const step = (props.phase ?? 0) % 14;
+  const left = step <= 7 ? step : 14 - step;
+  const right = 7 - left;
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        width: "100%",
+        height: 6,
+        borderRadius: 3,
+        backgroundColor: ui().border,
+      }}
+    >
+      {left > 0 ? <View style={{ flex: left }} /> : null}
+      <View style={{ flex: 3, height: 6, borderRadius: 3, backgroundColor: ui().accent }} />
+      {right > 0 ? <View style={{ flex: right }} /> : null}
+    </View>
+  );
+}
+
 export function Toggle(props: { checked: boolean; disabled?: boolean; onChange: (on: boolean) => void }) {
   return (
     <Switch

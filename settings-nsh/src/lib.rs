@@ -725,9 +725,35 @@ fn update_set_state(state: String) {
     *UPDATE_STATE.lock().unwrap() = state;
 }
 
-/// 下载一个文件到 path，期间更新进度（轮询 .part 的大小）。
-fn update_download(url: &str, path: &str, total_hint: u64) -> Result<(), String> {
+/// 从 `curl -D` 或 `curl -I -L` 的多段响应头里提取最后一个 HTTP 响应的 Content-Length。
+fn parse_last_content_length(headers: &str) -> u64 {
+    let mut current = 0u64;
+    for raw in headers.lines() {
+        let line = raw.trim();
+        if line.starts_with("HTTP/") {
+            current = 0;
+            continue;
+        }
+        if let Some((name, val)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+            && let Ok(n) = val.trim().parse::<u64>()
+        {
+            current = n;
+        }
+    }
+    current
+}
+
+/// 下载一个文件到 path，期间更新进度（轮询 .part 的大小；若总大小未知则从 `-D` 响应头补齐）。
+fn update_download(
+    url: &str,
+    path: &str,
+    total_hint: u64,
+    track_progress: bool,
+) -> Result<(), String> {
     let part = format!("{path}.part");
+    let hdr = format!("{path}.hdr");
+    let _ = fs::remove_file(&hdr);
     let mut cmd = std::process::Command::new("curl");
     archtype_net::hide_console(&mut cmd);
     let mut child = cmd
@@ -738,66 +764,95 @@ fn update_download(url: &str, path: &str, total_hint: u64) -> Result<(), String>
             "1800",
             "-A",
             &format!("ArchType/{}", Config::version()),
+            "-D",
+            &hdr,
             "-o",
             &part,
             url,
         ])
         .spawn()
         .map_err(|error| format!("跑不了 curl：{error}"))?;
-    let total = if total_hint > 0 { total_hint } else { 0 };
+    let mut total = total_hint;
+    if track_progress && let Ok(mut progress) = UPDATE_PROGRESS.lock() {
+        *progress = (0, total);
+    }
     loop {
         if UPDATE_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
             let _ = child.kill();
             let _ = child.wait();
             let _ = fs::remove_file(&part);
+            let _ = fs::remove_file(&hdr);
             return Err("已取消".to_string());
         }
         match child.try_wait() {
             Ok(Some(status)) => {
+                let _ = fs::remove_file(&hdr);
                 if !status.success() {
                     let _ = fs::remove_file(&part);
                     return Err("下载失败".to_string());
                 }
+                if track_progress {
+                    let final_size = fs::metadata(&part).map(|meta| meta.len()).unwrap_or(total);
+                    if let Ok(mut progress) = UPDATE_PROGRESS.lock() {
+                        *progress = (final_size, final_size.max(total));
+                    }
+                }
                 break;
             }
             Ok(None) => {
-                let done = fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
-                if let Ok(mut progress) = UPDATE_PROGRESS.lock() {
-                    // total 未知（发布信息里没有 size）时保留 0：界面显示已下载多少，不编一个 100%
-                    *progress = (done, total);
+                if track_progress {
+                    if total == 0
+                        && let Ok(text) = fs::read_to_string(&hdr)
+                    {
+                        let parsed = parse_last_content_length(&text);
+                        if parsed > 0 {
+                            total = parsed;
+                        }
+                    }
+                    let done = fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+                    if let Ok(mut progress) = UPDATE_PROGRESS.lock() {
+                        *progress = (done, total);
+                    }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(120));
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => {
+                let _ = fs::remove_file(&hdr);
+                return Err(error.to_string());
+            }
         }
     }
     fs::rename(&part, path).map_err(|error| format!("换不到位置：{error}"))
 }
 
-/// 发布页上这个地址是不是真的有文件：跟随跳转发一次 HEAD，网络不通或 404 都算没有。
+/// 发布页上这个地址是不是真的有文件：跟随跳转发一次 HEAD，成功时返回 Content-Length（未知则 0），网络不通或 404 返回 None。
 #[cfg(not(windows))]
-fn url_ok(url: &str) -> bool {
+fn probe_url_size(url: &str) -> Option<u64> {
     if url.is_empty() {
-        return false;
+        return None;
     }
     let mut cmd = std::process::Command::new("curl");
     archtype_net::hide_console(&mut cmd);
-    cmd.args([
-        "-sS",
-        "-I",
-        "-L",
-        "--fail",
-        "--max-time",
-        "20",
-        "-A",
-        &format!("ArchType/{}", Config::version()),
-        "-o",
-        if cfg!(windows) { "NUL" } else { "/dev/null" },
-        url,
-    ])
-    .status()
-    .map(|status| status.success())
-    .unwrap_or(false)
+    let output = cmd
+        .args([
+            "-sS",
+            "-I",
+            "-L",
+            "--fail",
+            "--max-time",
+            "20",
+            "-A",
+            &format!("ArchType/{}", Config::version()),
+            url,
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(parse_last_content_length(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
 }
 
 /// 后台线程：下载包 → 按 SHA256SUMS 校验 → 用 pkexec 交给包管理器安装。
@@ -826,32 +881,34 @@ fn update_install_work(release: String) {
             format!("https://github.com/Goway-Hui/ArchType/releases/download/v{version}/SHA256SUMS")
         });
     // 只走网页时资产表是空的：下载前先确认发布页上真有这个包和 SHA256SUMS，
-    // 不然缺包时用户只会看到一句笼统的「下载失败」
+    // 同时顺带拿到每个包的 Content-Length，确保一开始下载就能显示精确百分比进度条
+    let mut probed_sizes: Vec<u64> = Vec::with_capacity(files.len());
     for file in &files {
         let url = file["url"].as_str().unwrap_or("");
-        if !url_ok(url) {
+        let Some(probed) = probe_url_size(url) else {
             update_set_state(format!(
                 "error:发布页上没有 {}，请稍后重试或按安装说明手动更新",
                 file["name"].as_str().unwrap_or("安装包")
             ));
             return;
-        }
+        };
+        let hint = file["size"].as_u64().unwrap_or(0);
+        probed_sizes.push(if hint > 0 { hint } else { probed });
     }
-    if !url_ok(&sums_url) {
+    if probe_url_size(&sums_url).is_none() {
         update_set_state("error:发布页缺少 SHA256SUMS，暂不自动安装".to_string());
         return;
     }
     let sums_path = format!("{dir}/SHA256SUMS");
-    if let Err(error) = update_download(&sums_url, &sums_path, 0) {
+    if let Err(error) = update_download(&sums_url, &sums_path, 0, false) {
         update_set_state(format!("error:{error}"));
         return;
     }
     let sums = read(&sums_path);
     let mut paths: Vec<String> = Vec::new();
-    for file in &files {
+    for (file, size) in files.iter().zip(probed_sizes) {
         let name = file["name"].as_str().unwrap_or("").to_string();
         let url = file["url"].as_str().unwrap_or("").to_string();
-        let size = file["size"].as_u64().unwrap_or(0);
         if name.is_empty() || url.is_empty() || name.contains('/') {
             update_set_state("error:发布包文件名无效".to_string());
             return;
@@ -861,7 +918,7 @@ fn update_install_work(release: String) {
             return;
         };
         let path = format!("{dir}/{name}");
-        if let Err(error) = update_download(&url, &path, size) {
+        if let Err(error) = update_download(&url, &path, size, true) {
             update_set_state(format!("error:{error}"));
             return;
         }
@@ -1201,6 +1258,7 @@ fn windows_update_install(release: String) -> bool {
     }
     let dir = std::env::temp_dir().join("archtype-update");
     let name = format!("ArchType-{version}-x64.msi");
+    let size_hint = value["assets"][&name]["size"].as_u64().unwrap_or(0);
     let base = format!("https://github.com/Goway-Hui/ArchType/releases/download/v{version}");
     std::thread::spawn(move || {
         if std::fs::create_dir_all(&dir).is_err() {
@@ -1208,7 +1266,12 @@ fn windows_update_install(release: String) -> bool {
             return;
         }
         let msi = dir.join(&name);
-        if let Err(error) = update_download(&format!("{base}/{name}"), &msi.to_string_lossy(), 0) {
+        if let Err(error) = update_download(
+            &format!("{base}/{name}"),
+            &msi.to_string_lossy(),
+            size_hint,
+            true,
+        ) {
             update_set_state(format!("error:{error}"));
             return;
         }
@@ -3716,5 +3779,22 @@ mod tests {
         assert!(prompt.contains("日语"));
         assert!(prompt.contains("你好"));
         assert!(prompt.contains("随意"));
+    }
+
+    #[test]
+    fn parses_content_length_from_redirect_headers() {
+        let headers = "\
+HTTP/2 302 \r\n\
+location: https://objects.githubusercontent.com/pkg\r\n\
+content-length: 0\r\n\
+\r\n\
+HTTP/2 200 \r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Length: 58123456\r\n";
+        assert_eq!(parse_last_content_length(headers), 58_123_456);
+        assert_eq!(
+            parse_last_content_length("HTTP/2 200\r\nTransfer-Encoding: chunked\r\n"),
+            0
+        );
     }
 }
