@@ -20,7 +20,21 @@ import {
   BarRow, KeyCap, KeyChip, Metric, RatioChart, formatNumber, heatColor, kindColors, sourceColors,
 } from "./charts";
 import {
-  Card, InputBox, ProgressBar, RadioDot, Row, SelectBox, SmallButton, StepInput, Toggle, WindowButton,
+  Badge,
+  Card,
+  Divider,
+  InputBox,
+  ProgressBar,
+  RadioDot,
+  Row,
+  Section,
+  SelectBox,
+  SmallButton,
+  StatusDot,
+  StepInput,
+  SubGroup,
+  Toggle,
+  WindowButton,
 } from "./ui";
 import {
   BILIBILI_URL, arrowKeyItems, biliModelItems, candidateShadeItems, emojiKeyItems, engineOf,
@@ -628,16 +642,27 @@ function App() {
   const voiceState = signal(Config.voiceDownloadState());
   const voiceProgress = signal(Config.voiceDownloadProgress());
   const voicePartial = signal(Config.voicePartialBytes());
+  const downloadPulse = signal(0);
+  const parseDownloadPercent = (progressText: string, state: string): number | null => {
+    if (state === "verifying") return 100;
+    if (state !== "downloading") return null;
+    const [doneText, totalText] = progressText.split("/");
+    const done = Number(doneText) || 0;
+    const total = Number(totalText) || 0;
+    return total > 0 ? Math.min(100, Math.round((done / total) * 100)) : null;
+  };
   const voiceBusy = computed(
     () =>
       voiceState().startsWith("downloading") ||
       voiceState().startsWith("verifying") ||
       voiceState().startsWith("extracting"),
   );
+  const voiceProgressPercent = computed(() => parseDownloadPercent(voiceProgress(), voiceState()));
   const localMissing = signal(Config.localMissing());
   const localState = signal(Config.localDownloadState());
   const localProgress = signal(Config.localDownloadProgress());
   const localBusy = computed(() => localState().startsWith("downloading") || localState().startsWith("installing"));
+  const localProgressPercent = computed(() => parseDownloadPercent(localProgress(), localState()));
   const localSubtitle = computed(() => {
     const state = localState();
     const [doneText, totalText] = localProgress().split("/");
@@ -704,9 +729,12 @@ function App() {
         if (Config.lexiconDownloadState().startsWith("done:")) refreshLexicon();
       }
       localProgress.set(Config.localDownloadProgress());
+      if (voiceBusy() || lexiconBusy() || localBusy()) {
+        downloadPulse.set(downloadPulse() + 1);
+      }
       if (local === "done") localMissing.set(Config.localMissing());
       if (state === "done") voiceModel.set(Config.voiceModel());
-    }, 1000);
+    }, 500);
   }
 
   const statsRaw = signal(Config.stats());
@@ -844,6 +872,9 @@ function App() {
   const lexiconBusy = computed(
     () =>
       lexiconBusyState().startsWith("downloading") || lexiconBusyState().startsWith("installing"),
+  );
+  const lexiconProgressPercent = computed(() =>
+    parseDownloadPercent(lexiconProgress(), lexiconBusyState()),
   );
   // 整句增强模型(字级神经语言模型):自带一份,也能导入微信输入法的。
   const nnlmRaw = signal(Config.nnlmState());
@@ -1264,55 +1295,105 @@ function App() {
     <View style={{ flex: 1, width: "100%", height: "100%", flexDirection: "row", backgroundColor: ui().page }}>
       <View
         style={{
-          width: 210,
+          width: 212,
           backgroundColor: ui().sidebar,
           paddingLeft: 12,
           paddingRight: 12,
-          paddingTop: 14,
+          paddingTop: 18,
           paddingBottom: 14,
-          gap: 2,
+          gap: 3,
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 30 }}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 9,
+            paddingLeft: 6,
+            paddingRight: 6,
+            marginBottom: 22,
+          }}
+        >
           <View
             style={{
-              width: 26,
-              height: 26,
-              borderRadius: 13,
+              width: 28,
+              height: 28,
+              borderRadius: 9,
               backgroundColor: ui().accent,
               alignItems: "center",
               justifyContent: "center",
             }}
           >
-            <Text style={{ color: "white", fontWeight: "800", fontSize: 14 }}>A</Text>
+            <Text style={{ color: "white", fontWeight: "800", fontSize: 15 }}>A</Text>
           </View>
           <Text style={{ color: ui().text, fontWeight: "800", fontSize: 16 }}>ArchType</Text>
-          <Text style={{ color: ui().muted, fontSize: 12 }}>设置</Text>
-        </View>
-        {pages.map((p, i) => (
           <View
-            accessibilityLabel={`页面:${p}`}
-            onPress={() => current.set(i)}
             style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 11,
-              paddingTop: 10,
-              paddingBottom: 10,
-              paddingLeft: 12,
-              paddingRight: 12,
-              borderRadius: 8,
-              backgroundColor: current() === i ? ui().accent : "transparent",
+              backgroundColor: ui().card,
+              borderWidth: 1,
+              borderColor: ui().sidebarBorder,
+              borderRadius: 6,
+              paddingLeft: 6,
+              paddingRight: 6,
+              paddingTop: 1,
+              paddingBottom: 1,
             }}
           >
-            <Image
-              src={pageIcons[i]}
-              style={{ width: 18, height: 18, tintColor: current() === i ? "white" : ui().muted }}
-            />
-            <Text style={{ color: current() === i ? "white" : ui().text, fontSize: 15, fontWeight: "600" }}>{p}</Text>
+            <Text style={{ color: ui().muted, fontSize: 11, fontWeight: "500" }}>设置</Text>
           </View>
-        ))}
+        </View>
+        {pages.map((p, i) => {
+          const active = current() === i;
+          const hasUpdateDot = i === 7 && updateTag() !== "";
+          return (
+            <View
+              accessibilityLabel={`页面:${p}`}
+              onPress={() => current.set(i)}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 11,
+                paddingTop: 9,
+                paddingBottom: 9,
+                paddingLeft: 12,
+                paddingRight: 12,
+                borderRadius: 9,
+                backgroundColor: active ? ui().accent : "transparent",
+              }}
+            >
+              <Image
+                src={pageIcons[i]}
+                style={{ width: 17, height: 17, tintColor: active ? "white" : ui().muted }}
+              />
+              <Text
+                style={{
+                  color: active ? "white" : ui().text,
+                  fontSize: 14,
+                  fontWeight: active ? "600" : "500",
+                  flex: 1,
+                }}
+              >
+                {p}
+              </Text>
+              {hasUpdateDot ? (
+                <View
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: 4,
+                    backgroundColor: active ? "white" : ui().accent,
+                  }}
+                />
+              ) : null}
+            </View>
+          );
+        })}
+        <View style={{ flex: 1 }} />
+        <View style={{ paddingLeft: 10, paddingRight: 10, paddingTop: 10, gap: 2 }}>
+          <Text style={{ color: ui().muted, fontSize: 11 }}>ArchType 设置 · v{Config.version()}</Text>
+        </View>
       </View>
+      <View style={{ width: 1, backgroundColor: ui().sidebarBorder }} />
 
       <View style={{ flex: 1 }}>
         <View
@@ -1322,12 +1403,12 @@ function App() {
             justifyContent: "space-between",
             gap: 8,
             paddingLeft: 28,
-            paddingRight: 28,
-            paddingTop: 22,
-            paddingBottom: 4,
+            paddingRight: 24,
+            paddingTop: 16,
+            paddingBottom: 14,
           }}
         >
-            <Text style={{ color: ui().text, fontWeight: "800", fontSize: 24, flex: 1 }}>{pages[current()]}</Text>
+            <Text style={{ color: ui().text, fontWeight: "800", fontSize: 22, flex: 1 }}>{pages[current()]}</Text>
             <Popover
               open={menuOpen()}
               onOpenChange={(event) => menuOpen.set(event.open)}
@@ -1338,19 +1419,21 @@ function App() {
                 <View
                   accessibilityLabel="菜单"
                   style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 8,
+                    width: 28,
+                    height: 28,
+                    borderRadius: 14,
+                    backgroundColor: ui().surfaceSoft,
+                    borderWidth: 1,
+                    borderColor: ui().border,
                     alignItems: "center",
                     justifyContent: "center",
-                    gap: 3,
                   }}
                 >
-                  <Image src={menuIcon} style={{ width: 16, height: 16, tintColor: ui().muted }} />
+                  <Image src={menuIcon} style={{ width: 14, height: 14, tintColor: ui().muted }} />
                 </View>
               }
               popupStyle={{
-                minWidth: 210,
+                minWidth: 216,
                 backgroundColor: ui().card,
                 borderWidth: 1,
                 borderColor: ui().border,
@@ -1382,7 +1465,7 @@ function App() {
               </View>
             </Popover>
             <WindowButton title="最小化" onPress={() => win.minimize()}>
-              <Image src={minusIcon} style={{ width: 14, height: 14, tintColor: ui().muted }} />
+              <Image src={minusIcon} style={{ width: 13, height: 13, tintColor: ui().muted }} />
             </WindowButton>
             <WindowButton
               title="最大化"
@@ -1390,709 +1473,774 @@ function App() {
                 win.setMode(win.state()?.mode === "maximized" ? "normal" : "maximized")
               }
             >
-              <Image src={squareIcon} style={{ width: 13, height: 13, tintColor: ui().muted }} />
+              <Image src={squareIcon} style={{ width: 12, height: 12, tintColor: ui().muted }} />
             </WindowButton>
             <WindowButton title="关闭" onPress={() => win.close()}>
-              <Image src={xIcon} style={{ width: 14, height: 14, tintColor: ui().muted }} />
+              <Image src={xIcon} style={{ width: 13, height: 13, tintColor: ui().muted }} />
             </WindowButton>
         </View>
+        <Divider />
         <Scroll style={{ flex: 1 }}>
-          <View style={{ paddingLeft: 28, paddingRight: 28, paddingTop: 8, paddingBottom: 28, gap: 16 }}>
+          <View
+            style={{
+              width: "100%",
+              maxWidth: 820,
+              alignSelf: "center",
+              paddingLeft: 28,
+              paddingRight: 28,
+              paddingTop: 20,
+              paddingBottom: 32,
+              gap: 20,
+            }}
+          >
           {current() === 0 ? (
             <>
-              {/* 常规：输入法、外观、候选框 */}
-              <Text style={{ color: ui().muted, fontSize: 12 }}>输入法</Text>
-              <Card>
-                <Row title={fcitxStatus()} subtitle={fcitxHint()}>
-                  {isLinux ? (
-                    <SmallButton title="重启输入法" onPress={() => Config.restartFcitx()} />
-                  ) : undefined}
-                </Row>
-              </Card>
-
-              <Text style={{ color: ui().muted, fontSize: 12 }}>候选词</Text>
-              <Card>
-                <Row title="排列方向" subtitle="横排 / 竖排">
-                  <SelectBox
-                    items={layoutItems}
-                    value={layout()}
-                    onChange={(value) => {
-                      layout.set(value);
-                      save("CandidateLayout", value);
-                    }}
-                  />
-                </Row>
-                <Row title="方向键" subtitle={arrowKeysHint()}>
-                  <SelectBox
-                    items={arrowKeyItems}
-                    value={arrowKeys()}
-                    onChange={(value) => {
-                      arrowKeys.set(value);
-                      save("ArrowKeys", value);
-                    }}
-                  />
-                </Row>
-                <Row title="每页个数" subtitle="3–9">
-                  <StepInput
-                    value={pageSize()}
-                    min={3}
-                    max={9}
-                    onChange={(value) => {
-                      pageSize.set(value);
-                      save("PageSize", String(value));
-                    }}
-                  />
-                </Row>
-                <Row title="翻页键" subtitle="除了 Page Up / Page Down">
-                  <SmallButton
-                    title={pageKeysOpen() ? "收起" : "展开"}
-                    onPress={() => pageKeysOpen.set(!pageKeysOpen())}
-                  />
-                </Row>
-                {pageKeysOpen() ? (
-                  <>
-                    <Row title="- 和 =">
-                      <Toggle
-                        checked={keysMinus()}
-                        onChange={(on) => {
-                          keysMinus.set(on);
-                          save("PageKeysMinusEqual", on ? "True" : "False");
-                        }}
-                      />
-                    </Row>
-                    <Row title="[ 和 ]" subtitle="打字途中不再出【】">
-                      <Toggle
-                        checked={keysBracket()}
-                        onChange={(on) => {
-                          keysBracket.set(on);
-                          save("PageKeysBracket", on ? "True" : "False");
-                        }}
-                      />
-                    </Row>
-                    <Row title=", 和 ." subtitle="打字途中要先选词再打标点">
-                      <Toggle
-                        checked={keysComma()}
-                        onChange={(on) => {
-                          keysComma.set(on);
-                          save("PageKeysCommaPeriod", on ? "True" : "False");
-                        }}
-                      />
-                    </Row>
-                    <Row title="Shift+Tab 和 Tab">
-                      <Toggle
-                        checked={keysTab()}
-                        onChange={(on) => {
-                          keysTab.set(on);
-                          save("PageKeysTab", on ? "True" : "False");
-                        }}
-                      />
-                    </Row>
-                  </>
-                ) : null}
-              </Card>
-
-              <Text style={{ color: ui().muted, fontSize: 12 }}>外观</Text>
-              <Card>
-                <Row title="界面主题" subtitle="跟随系统 / 浅色 / 深色">
-                  <SelectBox
-                    items={themeItems}
-                    value={theme()}
-                    onChange={(value) => applyTheme(value)}
-                  />
-                </Row>
-                {isLinux ? (
-                  <Row title="ArchType 蓝色主题" subtitle="选中的词是 ArchType 蓝，深色模式自动换深色版">
-                    <Toggle checked={blue()} onChange={(on) => applyBlue(on)} />
+              {/* 常规：输入法、候选词、外观、帮助 */}
+              <Section title="输入法">
+                <Card>
+                  <Row
+                    title={fcitxStatus()}
+                    subtitle={fcitxHint()}
+                    leading={<StatusDot color={fcitxRunning() ? ui().success : ui().warning} />}
+                  >
+                    {isLinux ? (
+                      <SmallButton title="重启输入法" tone="soft" onPress={() => Config.restartFcitx()} />
+                    ) : undefined}
                   </Row>
-                ) : null}
-                {!isMac ? (
-                  <Row title="候选框深浅" subtitle="候选框自己的浅色 / 深色，和上面的界面主题分开">
+                </Card>
+              </Section>
+
+              <Section title="候选词">
+                <Card>
+                  <Row title="排列方向" subtitle="横排 / 竖排">
                     <SelectBox
-                      items={candidateShadeItems}
-                      value={candidateShade()}
+                      items={layoutItems}
+                      value={layout()}
                       onChange={(value) => {
-                        candidateShade.set(value);
-                        Config.stateSet("candidateShade", value);
-                        if (isLinux) applyCandidateTheme();
+                        layout.set(value);
+                        save("CandidateLayout", value);
                       }}
                     />
                   </Row>
-                ) : null}
-                <Row title="候选字号" subtitle={`${isLinux ? "8" : "10"}–32 磅，改了马上生效`}>
-                  <StepInput
-                    value={fontSize()}
-                    min={isLinux ? 8 : 10}
-                    max={32}
-                    onChange={(value) => {
-                      fontSize.set(value);
-                      Config.setFontSize(String(value));
-                      if (isLinux) Config.restartFcitx();
-                    }}
-                  />
-                </Row>
-              </Card>
+                  <Row divided title="方向键" subtitle={arrowKeysHint()}>
+                    <SelectBox
+                      items={arrowKeyItems}
+                      value={arrowKeys()}
+                      onChange={(value) => {
+                        arrowKeys.set(value);
+                        save("ArrowKeys", value);
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="每页个数" subtitle="3–9">
+                    <StepInput
+                      value={pageSize()}
+                      min={3}
+                      max={9}
+                      onChange={(value) => {
+                        pageSize.set(value);
+                        save("PageSize", String(value));
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="翻页键" subtitle="除了 Page Up / Page Down">
+                    <SmallButton
+                      title={pageKeysOpen() ? "收起" : "展开"}
+                      tone={pageKeysOpen() ? "soft" : "plain"}
+                      onPress={() => pageKeysOpen.set(!pageKeysOpen())}
+                    />
+                  </Row>
+                  {pageKeysOpen() ? (
+                    <SubGroup>
+                      <Row compact title="- 和 =">
+                        <Toggle
+                          checked={keysMinus()}
+                          onChange={(on) => {
+                            keysMinus.set(on);
+                            save("PageKeysMinusEqual", on ? "True" : "False");
+                          }}
+                        />
+                      </Row>
+                      <Row divided compact title="[ 和 ]" subtitle="打字途中不再出【】">
+                        <Toggle
+                          checked={keysBracket()}
+                          onChange={(on) => {
+                            keysBracket.set(on);
+                            save("PageKeysBracket", on ? "True" : "False");
+                          }}
+                        />
+                      </Row>
+                      <Row divided compact title=", 和 ." subtitle="打字途中要先选词再打标点">
+                        <Toggle
+                          checked={keysComma()}
+                          onChange={(on) => {
+                            keysComma.set(on);
+                            save("PageKeysCommaPeriod", on ? "True" : "False");
+                          }}
+                        />
+                      </Row>
+                      <Row divided compact title="Shift+Tab 和 Tab">
+                        <Toggle
+                          checked={keysTab()}
+                          onChange={(on) => {
+                            keysTab.set(on);
+                            save("PageKeysTab", on ? "True" : "False");
+                          }}
+                        />
+                      </Row>
+                    </SubGroup>
+                  ) : null}
+                </Card>
+              </Section>
 
-              <Text style={{ color: ui().muted, fontSize: 12 }}>帮助</Text>
-              <Card>
-                <Row title="小技巧" subtitle="点开看几个常用操作">
-                  <SmallButton
-                    title={tipsOpen() ? "收起" : "展开"}
-                    onPress={() => tipsOpen.set(!tipsOpen())}
-                  />
-                </Row>
-                {tipsOpen()
-                  ? tips.map((tip) => <Row title={tip[0]} subtitle={tip[1]} />)
-                  : null}
-                <Row title="提交问题" subtitle="在 GitHub 上报告问题">
-                  <SmallButton title="打开" onPress={() => Config.openUrl(issuesUrl)} />
-                </Row>
-              </Card>
+              <Section title="外观">
+                <Card>
+                  <Row title="界面主题" subtitle="跟随系统 / 浅色 / 深色">
+                    <SelectBox
+                      items={themeItems}
+                      value={theme()}
+                      onChange={(value) => applyTheme(value)}
+                    />
+                  </Row>
+                  {isLinux ? (
+                    <Row divided title="ArchType 蓝色主题" subtitle="选中的词是 ArchType 蓝，深色模式自动换深色版">
+                      <Toggle checked={blue()} onChange={(on) => applyBlue(on)} />
+                    </Row>
+                  ) : null}
+                  {!isMac ? (
+                    <Row divided title="候选框深浅" subtitle="候选框自己的浅色 / 深色，和上面的界面主题分开">
+                      <SelectBox
+                        items={candidateShadeItems}
+                        value={candidateShade()}
+                        onChange={(value) => {
+                          candidateShade.set(value);
+                          Config.stateSet("candidateShade", value);
+                          if (isLinux) applyCandidateTheme();
+                        }}
+                      />
+                    </Row>
+                  ) : null}
+                  <Row divided title="候选字号" subtitle={`${isLinux ? "8" : "10"}–32 磅，改了马上生效`}>
+                    <StepInput
+                      value={fontSize()}
+                      min={isLinux ? 8 : 10}
+                      max={32}
+                      onChange={(value) => {
+                        fontSize.set(value);
+                        Config.setFontSize(String(value));
+                        if (isLinux) Config.restartFcitx();
+                      }}
+                    />
+                  </Row>
+                </Card>
+              </Section>
 
-              <Text style={{ color: ui().muted, fontSize: 12 }}>
-                配置文件：{Config.configPath()}
-              </Text>
+              <Section title="帮助" note={`配置文件：${Config.configPath()}`}>
+                <Card>
+                  <Row title="小技巧" subtitle="点开看几个常用操作">
+                    <SmallButton
+                      title={tipsOpen() ? "收起" : "展开"}
+                      tone={tipsOpen() ? "soft" : "plain"}
+                      onPress={() => tipsOpen.set(!tipsOpen())}
+                    />
+                  </Row>
+                  {tipsOpen() ? (
+                    <SubGroup>
+                      {tips.map((tip, idx) => (
+                        <Row divided={idx > 0} compact title={tip[0]} subtitle={tip[1]} />
+                      ))}
+                    </SubGroup>
+                  ) : null}
+                  <Row divided title="提交问题" subtitle="在 GitHub 上报告问题">
+                    <SmallButton title="打开" onPress={() => Config.openUrl(issuesUrl)} />
+                  </Row>
+                </Card>
+              </Section>
             </>
           ) : current() === 1 ? (
             <>
               {/* 输入：词库、输入方案、模糊音、切换键、自动配对 */}
-              <Text style={{ color: ui().muted, fontSize: 12 }}>词库</Text>
-              <Card>
-                <View onPress={() => { if (lexiconKind() !== "rime-ice" && !lexiconBusy()) useLexicon(""); }}>
-                  <Row title="雾凇拼音（默认）" subtitle="在安装包里，不用下载">
-                    <RadioDot selected={lexiconKind() === "rime-ice"} />
-                  </Row>
-                </View>
-                <View
-                  onPress={() => {
-                    if (lexiconKind() === "wanxiang" || lexiconBusy()) return;
-                    if (lexiconWanxiangVersion()) useLexicon(wanxiangPath());
-                    else downloadLexicon();
-                  }}
-                >
-                  <Row title="万象拼音" subtitle={lexiconSubtitle()}>
-                    <RadioDot selected={lexiconKind() === "wanxiang"} />
-                  </Row>
-                </View>
-                <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, paddingBottom: 10 }}>
+              <Section
+                title="词库"
+                note="万象拼音词更多，比雾凇多占约 300 MB 内存；从 amzxyz/rime_wanxiang（CC BY 4.0）转换，只用了它的词条。"
+              >
+                <Card>
+                  <View onPress={() => { if (lexiconKind() !== "rime-ice" && !lexiconBusy()) useLexicon(""); }}>
+                    <Row title="雾凇拼音（默认）" subtitle="在安装包里，不用下载">
+                      <RadioDot selected={lexiconKind() === "rime-ice"} />
+                    </Row>
+                  </View>
+                  <Divider />
+                  <View
+                    onPress={() => {
+                      if (lexiconKind() === "wanxiang" || lexiconBusy()) return;
+                      if (lexiconWanxiangVersion()) useLexicon(wanxiangPath());
+                      else downloadLexicon();
+                    }}
+                  >
+                    <Row title="万象拼音" subtitle={lexiconSubtitle()}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                        {lexiconBusy() ? (
+                          <SmallButton title="取消" onPress={cancelLexicon} />
+                        ) : lexiconWanxiangVersion() && lexiconLatestVersion() && versionNewer(lexiconLatestVersion(), lexiconWanxiangVersion()) ? (
+                          <SmallButton title="更新" tone="accent" onPress={downloadLexicon} />
+                        ) : !lexiconWanxiangVersion() ? (
+                          <SmallButton title="下载万象" tone="accent" onPress={downloadLexicon} />
+                        ) : null}
+                        {lexiconWanxiangVersion() && lexiconKind() !== "wanxiang" && !lexiconBusy() ? (
+                          <SmallButton title="删除万象" onPress={deleteLexicon} />
+                        ) : null}
+                        <RadioDot selected={lexiconKind() === "wanxiang"} />
+                      </View>
+                    </Row>
+                  </View>
                   {lexiconBusy() ? (
-                    <SmallButton title="取消" onPress={cancelLexicon} />
-                  ) : lexiconWanxiangVersion() && lexiconLatestVersion() && versionNewer(lexiconLatestVersion(), lexiconWanxiangVersion()) ? (
-                    <SmallButton title="更新" tone="accent" onPress={downloadLexicon} />
-                  ) : !lexiconWanxiangVersion() ? (
-                    <SmallButton title="下载万象" tone="accent" onPress={downloadLexicon} />
+                    <View style={{ paddingBottom: 12 }}>
+                      <ProgressBar percent={lexiconProgressPercent()} phase={downloadPulse()} />
+                    </View>
                   ) : null}
-                  {lexiconWanxiangVersion() && lexiconKind() !== "wanxiang" && !lexiconBusy() ? (
-                    <SmallButton title="删除万象" onPress={deleteLexicon} />
+                  {lexiconKind() === "custom" ? (
+                    <Row divided title="自定义词库" subtitle={lexiconCustomPath()}>
+                      <RadioDot selected />
+                    </Row>
                   ) : null}
-                </View>
-                {lexiconKind() === "custom" ? (
-                  <Row title="自定义词库" subtitle={lexiconCustomPath()}>
-                    <RadioDot selected />
+                  <Row divided title="整句增强模型" subtitle={nnlmSubtitle()}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      {nnlmData().kind === "imported" ? (
+                        <SmallButton title="删除" onPress={deleteNnlm} />
+                      ) : null}
+                      <SmallButton
+                        title={nnlmMessage().startsWith("正在") ? "导入中…" : "导入…"}
+                        tone={nnlmData().kind === "imported" ? "plain" : "soft"}
+                        onPress={importNnlm}
+                      />
+                    </View>
                   </Row>
-                ) : null}
-                <Row title="整句增强模型" subtitle={nnlmSubtitle()}>
-                  {nnlmData().kind === "imported" ? (
-                    <SmallButton title="删除" onPress={deleteNnlm} />
+                  {nnlmMessage() !== "" ? (
+                    <Text style={{ color: ui().accent, fontSize: 12, paddingBottom: 10 }}>
+                      {nnlmMessage()}
+                    </Text>
                   ) : null}
-                  <SmallButton
-                    title={nnlmMessage().startsWith("正在") ? "导入中…" : "导入…"}
-                    tone={nnlmData().kind === "imported" ? "plain" : "accent"}
-                    onPress={importNnlm}
-                  />
-                </Row>
-                {nnlmMessage() !== "" ? (
-                  <Text style={{ color: ui().muted, fontSize: 11 }}>{nnlmMessage()}</Text>
-                ) : null}
-                <Text style={{ color: ui().muted, fontSize: 11 }}>
-                  万象拼音词更多，比雾凇多占约 300 MB 内存；从 amzxyz/rime_wanxiang（CC BY 4.0）转换，只用了它的词条。
-                </Text>
-              </Card>
+                </Card>
+              </Section>
 
-              <Text style={{ color: ui().muted, fontSize: 12 }}>输入方案</Text>
-              <Card>
-                <View
-                  onPress={() => {
-                    inputScheme.set("Quanpin");
-                    save("InputScheme", "Quanpin");
-                  }}
-                >
-                  <Row title="拼音输入" subtitle="全拼，也能只打声母">
-                    <RadioDot selected={inputScheme() === "Quanpin"} />
-                  </Row>
-                </View>
-                <View
-                  onPress={() => {
-                    inputScheme.set("Shuangpin");
-                    save("InputScheme", "Shuangpin");
-                  }}
-                >
-                  <Row title="双拼输入" subtitle="每个字打两个键">
-                    <RadioDot selected={inputScheme() === "Shuangpin"} />
-                  </Row>
-                </View>
-                {inputScheme() === "Shuangpin" ? (
-                  <>
-                    <Row title="双拼方案">
-                      <SelectBox
-                        items={shuangpinItems}
-                        value={shuangpin()}
-                        onChange={(value) => {
-                          shuangpin.set(value);
-                          save("ShuangpinScheme", value);
-                        }}
-                      />
+              <Section title="输入方案">
+                <Card>
+                  <View
+                    onPress={() => {
+                      inputScheme.set("Quanpin");
+                      save("InputScheme", "Quanpin");
+                    }}
+                  >
+                    <Row title="拼音输入" subtitle="全拼，也能只打声母">
+                      <RadioDot selected={inputScheme() === "Quanpin"} />
                     </Row>
-                    <Row title="编辑区显示打的键" subtitle="不翻成全拼，中英混打时看得出打了什么">
-                      <Toggle
-                        checked={shuangpinShowKeys()}
-                        onChange={(on) => {
-                          shuangpinShowKeys.set(on);
-                          save("ShuangpinShowKeys", on ? "True" : "False");
-                        }}
-                      />
+                  </View>
+                  <Divider />
+                  <View
+                    onPress={() => {
+                      inputScheme.set("Shuangpin");
+                      save("InputScheme", "Shuangpin");
+                    }}
+                  >
+                    <Row title="双拼输入" subtitle="每个字打两个键">
+                      <RadioDot selected={inputScheme() === "Shuangpin"} />
                     </Row>
-                    <Row title="双拼简拼" subtitle="全打声母键时也当简拼（如 sm → 什么）">
-                      <Toggle
-                        checked={shuangpinAbbrev()}
-                        onChange={(on) => {
-                          shuangpinAbbrev.set(on);
-                          save("ShuangpinAbbrev", on ? "True" : "False");
-                        }}
-                      />
-                    </Row>
-                  </>
-                ) : null}
-                <View
-                  onPress={() => {
-                    inputScheme.set("Wubi86");
-                    save("InputScheme", "Wubi86");
-                  }}
-                >
-                  <Row title="五笔输入" subtitle="86 版，z 键临时打拼音">
-                    <RadioDot selected={inputScheme() === "Wubi86"} />
-                  </Row>
-                </View>
-                {inputScheme() === "Wubi86" ? (
-                  <>
-                    <Row title="四码唯一自动上屏" subtitle="打满四码、只有一个字词时直接上屏">
-                      <Toggle
-                        checked={wubiAutoCommit()}
-                        onChange={(on) => {
-                          wubiAutoCommit.set(on);
-                          save("WubiAutoCommit", on ? "True" : "False");
-                        }}
-                      />
-                    </Row>
-                    <Row title="编码提示" subtitle="候选后面显示还要打的码">
-                      <Toggle
-                        checked={wubiHint()}
-                        onChange={(on) => {
-                          wubiHint.set(on);
-                          save("WubiHint", on ? "True" : "False");
-                        }}
-                      />
-                    </Row>
-                  </>
-                ) : null}
-              </Card>
-
-              <Text style={{ color: ui().muted, fontSize: 12 }}>中英文切换</Text>
-              <Card>
-                <Row title="单按 Shift" subtitle="单按一下 Shift 切到英文，再按一下回到中文">
-                  <SelectBox
-                    items={shiftItems}
-                    value={shiftToggle()}
-                    onChange={(value) => {
-                      shiftToggle.set(value);
-                      save("ShiftToggle", value);
-                    }}
-                  />
-                </Row>
-                <Row
-                  title="另设一个切换键"
-                  subtitle="按它在中文、英文之间切（在「译」里按回到中文）。单按 Shift 照常能用。"
-                >
-                  <SelectBox
-                    items={withCurrentKey(toggleKeyItems, toggleKey())}
-                    value={toggleKey()}
-                    onChange={(value) => {
-                      toggleKey.set(value);
-                      save("ToggleKey", value);
-                    }}
-                  />
-                </Row>
-                <Row
-                  title="互译的快捷键"
-                  subtitle="按它进「译」，在「译」里再按回到原来的模式。设了它，单按 Shift 就只在中文、英文之间切。"
-                >
-                  <SelectBox
-                    items={withCurrentKey(translateModeKeyItems, translateModeKey())}
-                    value={translateModeKey()}
-                    onChange={(value) => {
-                      translateModeKey.set(value);
-                      save("TranslateModeKey", value);
-                    }}
-                  />
-                </Row>
-                {shiftConflictVisible() ? (
-                  <Row title="Shift 只给 ArchType 用" subtitle={shiftConflictText()}>
-                    <Toggle
-                      checked={shiftFreeOnState()}
-                      onChange={(on) => setShiftFree(on)}
-                    />
-                  </Row>
-                ) : null}
-              </Card>
-
-              <Text style={{ color: ui().muted, fontSize: 12 }}>默认状态</Text>
-              <Card>
-                <Row title="切到 ArchType 时" subtitle="从别的输入法切过来、开机后第一次用时；换窗口不变">
-                  <SelectBox
-                    items={initialModeItems}
-                    value={initialMode()}
-                    onChange={(value) => {
-                      initialMode.set(value);
-                      save("InitialMode", value);
-                    }}
-                  />
-                </Row>
-                <Row title="默认中/英文" subtitle="换到新窗口、新应用时定一次；在窗口里用 Shift 切了只算这一次">
-                  <SelectBox
-                    items={windowModeItems}
-                    value={windowMode()}
-                    onChange={(value) => {
-                      windowMode.set(value);
-                      save("WindowMode", value);
-                    }}
-                  />
-                </Row>
-                <Row title="标点样式" subtitle="数字后面的符号总是半角的，比如 3.14。">
-                  <SelectBox
-                    items={punctStyleItems}
-                    value={punctStyle()}
-                    onChange={(value) => {
-                      punctStyle.set(value);
-                      save("PunctuationStyle", value);
-                    }}
-                  />
-                </Row>
-              </Card>
-
-              <Text style={{ color: ui().muted, fontSize: 12 }}>拼音</Text>
-              <Card>
-                <Row title="模糊音" subtitle="比如 n 和 l 不分">
-                  <Toggle
-                    checked={fuzzyOn()}
-                    onChange={(on) => {
-                      fuzzyOn.set(on);
-                      save("Fuzzy", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                {fuzzyOn()
-                  ? fuzzyGroups.map((group) => (
-                      <Row title={group.label}>
-                        <Toggle
-                          checked={fuzzy()[group.key] ?? group.default}
-                          onChange={(on) => {
-                            fuzzy.update((current) => ({ ...current, [group.key]: on }));
-                            save(group.key, on ? "True" : "False");
+                  </View>
+                  {inputScheme() === "Shuangpin" ? (
+                    <SubGroup>
+                      <Row compact title="双拼方案">
+                        <SelectBox
+                          items={shuangpinItems}
+                          value={shuangpin()}
+                          onChange={(value) => {
+                            shuangpin.set(value);
+                            save("ShuangpinScheme", value);
                           }}
                         />
                       </Row>
-                    ))
-                  : null}
-                <Row title="按错键自动纠正" subtitle="zhognguo → 中国（全拼时）">
-                  <Toggle
-                    checked={typo()}
-                    onChange={(on) => {
-                      typo.set(on);
-                      save("TypoCorrection", on ? "True" : "False");
+                      <Row divided compact title="编辑区显示打的键" subtitle="不翻成全拼，中英混打时看得出打了什么">
+                        <Toggle
+                          checked={shuangpinShowKeys()}
+                          onChange={(on) => {
+                            shuangpinShowKeys.set(on);
+                            save("ShuangpinShowKeys", on ? "True" : "False");
+                          }}
+                        />
+                      </Row>
+                      <Row divided compact title="双拼简拼" subtitle="全打声母键时也当简拼（如 sm → 什么）">
+                        <Toggle
+                          checked={shuangpinAbbrev()}
+                          onChange={(on) => {
+                            shuangpinAbbrev.set(on);
+                            save("ShuangpinAbbrev", on ? "True" : "False");
+                          }}
+                        />
+                      </Row>
+                    </SubGroup>
+                  ) : null}
+                  <Divider />
+                  <View
+                    onPress={() => {
+                      inputScheme.set("Wubi86");
+                      save("InputScheme", "Wubi86");
                     }}
-                  />
-                </Row>
-                <Row title="繁体字">
-                  <Toggle
-                    checked={traditional()}
-                    onChange={(on) => {
-                      traditional.set(on);
-                      save("Traditional", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row
-                  title="更多生僻字"
-                  subtitle={
-                    isWindows
-                      ? "要装能显示生僻字的扩展字体（如花园明朝 / 天珩字库）"
-                      : "要装能显示它们的字体，比如 fonts-hanazono"
-                  }
-                >
-                  <Toggle
-                    checked={rareChars()}
-                    onChange={(on) => {
-                      rareChars.set(on);
-                      save("RareExtChars", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="中文标点自动配对" subtitle="打（【《「“‘ 时自动补上右半边">
-                  <Toggle
-                    checked={autoPair()}
-                    onChange={(on) => {
-                      autoPair.set(on);
-                      save("AutoPairPunct", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-              </Card>
+                  >
+                    <Row title="五笔输入" subtitle="86 版，z 键临时打拼音">
+                      <RadioDot selected={inputScheme() === "Wubi86"} />
+                    </Row>
+                  </View>
+                  {inputScheme() === "Wubi86" ? (
+                    <SubGroup>
+                      <Row compact title="四码唯一自动上屏" subtitle="打满四码、只有一个字词时直接上屏">
+                        <Toggle
+                          checked={wubiAutoCommit()}
+                          onChange={(on) => {
+                            wubiAutoCommit.set(on);
+                            save("WubiAutoCommit", on ? "True" : "False");
+                          }}
+                        />
+                      </Row>
+                      <Row divided compact title="编码提示" subtitle="候选后面显示还要打的码">
+                        <Toggle
+                          checked={wubiHint()}
+                          onChange={(on) => {
+                            wubiHint.set(on);
+                            save("WubiHint", on ? "True" : "False");
+                          }}
+                        />
+                      </Row>
+                    </SubGroup>
+                  ) : null}
+                </Card>
+              </Section>
 
-              <Text style={{ color: ui().muted, fontSize: 12 }}>快捷输入</Text>
-              <Card>
-                <Row title="日期和时间" subtitle="打 riqi、shijian、xingqi（五笔前面加 z）">
-                  <Toggle
-                    checked={dateTime()}
-                    onChange={(on) => {
-                      dateTime.set(on);
-                      save("DateTime", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="计算器" subtitle={calcHint()}>
-                  <Toggle
-                    checked={calculator()}
-                    onChange={(on) => {
-                      calculator.set(on);
-                      save("Calculator", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="工具栏" subtitle={toolbarHint()}>
-                  <Toggle
-                    checked={toolbar() && inputScheme() === "Quanpin"}
-                    onChange={(on) => {
-                      toolbar.set(on);
-                      save("Toolbar", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="记录剪贴板历史" subtitle="复制的密码也可能被记下">
-                  <Toggle
-                    checked={clipboardHistory()}
-                    onChange={(on) => {
-                      clipboardHistory.set(on);
-                      save("ClipboardHistory", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="分号、引号选词" subtitle="用引号选词后，引号不能再用来隔开拼音（xi'an）。">
-                  <SelectBox
-                    items={selectKeyItems}
-                    value={selectKeys()}
-                    onChange={(value) => {
-                      selectKeys.set(value);
-                      save("SelectKeys", value);
-                    }}
-                  />
-                </Row>
-                <Row title="以词定字" subtitle="按 [ 取第一个字，按 ] 取最后一个字">
-                  <Toggle
-                    checked={pickChar()}
-                    onChange={(on) => {
-                      pickChar.set(on);
-                      save("PickChar", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="联想" subtitle="上屏以后给出常跟在后面的词，按 Tab 选">
-                  <Toggle
-                    checked={association()}
-                    onChange={(on) => {
-                      association.set(on);
-                      save("Association", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="中英文之间自动加空格" subtitle="第5章 → 第 5 章">
-                  <Toggle
-                    checked={autoSpace()}
-                    onChange={(on) => {
-                      autoSpace.set(on);
-                      save("AutoSpace", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                {autoSpace() ? (
-                  <>
-                    <Row title="汉字和英文字母之间">
+              <Section title="中英文切换">
+                <Card>
+                  <Row title="单按 Shift" subtitle="单按一下 Shift 切到英文，再按一下回到中文">
+                    <SelectBox
+                      items={shiftItems}
+                      value={shiftToggle()}
+                      onChange={(value) => {
+                        shiftToggle.set(value);
+                        save("ShiftToggle", value);
+                      }}
+                    />
+                  </Row>
+                  <Row
+                    divided
+                    title="另设一个切换键"
+                    subtitle="按它在中文、英文之间切（在「译」里按回到中文）。单按 Shift 照常能用。"
+                  >
+                    <SelectBox
+                      items={withCurrentKey(toggleKeyItems, toggleKey())}
+                      value={toggleKey()}
+                      onChange={(value) => {
+                        toggleKey.set(value);
+                        save("ToggleKey", value);
+                      }}
+                    />
+                  </Row>
+                  <Row
+                    divided
+                    title="互译的快捷键"
+                    subtitle="按它进「译」，在「译」里再按回到原来的模式。设了它，单按 Shift 就只在中文、英文之间切。"
+                  >
+                    <SelectBox
+                      items={withCurrentKey(translateModeKeyItems, translateModeKey())}
+                      value={translateModeKey()}
+                      onChange={(value) => {
+                        translateModeKey.set(value);
+                        save("TranslateModeKey", value);
+                      }}
+                    />
+                  </Row>
+                  {shiftConflictVisible() ? (
+                    <Row divided title="Shift 只给 ArchType 用" subtitle={shiftConflictText()}>
                       <Toggle
-                        checked={autoSpaceLetters()}
-                        onChange={(on) => {
-                          autoSpaceLetters.set(on);
-                          save("AutoSpaceLetters", on ? "True" : "False");
-                        }}
+                        checked={shiftFreeOnState()}
+                        onChange={(on) => setShiftFree(on)}
                       />
                     </Row>
-                    <Row title="汉字和数字之间">
-                      <Toggle
-                        checked={autoSpaceDigits()}
-                        onChange={(on) => {
-                          autoSpaceDigits.set(on);
-                          save("AutoSpaceDigits", on ? "True" : "False");
-                        }}
-                      />
-                    </Row>
-                  </>
-                ) : null}
-              </Card>
+                  ) : null}
+                </Card>
+              </Section>
+
+              <Section title="默认状态">
+                <Card>
+                  <Row title="切到 ArchType 时" subtitle="从别的输入法切过来、开机后第一次用时；换窗口不变">
+                    <SelectBox
+                      items={initialModeItems}
+                      value={initialMode()}
+                      onChange={(value) => {
+                        initialMode.set(value);
+                        save("InitialMode", value);
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="默认中/英文" subtitle="换到新窗口、新应用时定一次；在窗口里用 Shift 切了只算这一次">
+                    <SelectBox
+                      items={windowModeItems}
+                      value={windowMode()}
+                      onChange={(value) => {
+                        windowMode.set(value);
+                        save("WindowMode", value);
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="标点样式" subtitle="数字后面的符号总是半角的，比如 3.14。">
+                    <SelectBox
+                      items={punctStyleItems}
+                      value={punctStyle()}
+                      onChange={(value) => {
+                        punctStyle.set(value);
+                        save("PunctuationStyle", value);
+                      }}
+                    />
+                  </Row>
+                </Card>
+              </Section>
+
+              <Section title="拼音">
+                <Card>
+                  <Row title="模糊音" subtitle="比如 n 和 l 不分">
+                    <Toggle
+                      checked={fuzzyOn()}
+                      onChange={(on) => {
+                        fuzzyOn.set(on);
+                        save("Fuzzy", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  {fuzzyOn() ? (
+                    <SubGroup>
+                      {fuzzyGroups.map((group, idx) => (
+                        <Row divided={idx > 0} compact title={group.label}>
+                          <Toggle
+                            checked={fuzzy()[group.key] ?? group.default}
+                            onChange={(on) => {
+                              fuzzy.update((current) => ({ ...current, [group.key]: on }));
+                              save(group.key, on ? "True" : "False");
+                            }}
+                          />
+                        </Row>
+                      ))}
+                    </SubGroup>
+                  ) : null}
+                  <Row divided title="按错键自动纠正" subtitle="zhognguo → 中国（全拼时）">
+                    <Toggle
+                      checked={typo()}
+                      onChange={(on) => {
+                        typo.set(on);
+                        save("TypoCorrection", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="繁体字">
+                    <Toggle
+                      checked={traditional()}
+                      onChange={(on) => {
+                        traditional.set(on);
+                        save("Traditional", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row
+                    divided
+                    title="更多生僻字"
+                    subtitle={
+                      isWindows
+                        ? "要装能显示生僻字的扩展字体（如花园明朝 / 天珩字库）"
+                        : "要装能显示它们的字体，比如 fonts-hanazono"
+                    }
+                  >
+                    <Toggle
+                      checked={rareChars()}
+                      onChange={(on) => {
+                        rareChars.set(on);
+                        save("RareExtChars", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="中文标点自动配对" subtitle="打（【《「“‘ 时自动补上右半边">
+                    <Toggle
+                      checked={autoPair()}
+                      onChange={(on) => {
+                        autoPair.set(on);
+                        save("AutoPairPunct", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                </Card>
+              </Section>
+
+              <Section title="快捷输入">
+                <Card>
+                  <Row title="日期和时间" subtitle="打 riqi、shijian、xingqi（五笔前面加 z）">
+                    <Toggle
+                      checked={dateTime()}
+                      onChange={(on) => {
+                        dateTime.set(on);
+                        save("DateTime", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="计算器" subtitle={calcHint()}>
+                    <Toggle
+                      checked={calculator()}
+                      onChange={(on) => {
+                        calculator.set(on);
+                        save("Calculator", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="工具栏" subtitle={toolbarHint()}>
+                    <Toggle
+                      checked={toolbar() && inputScheme() === "Quanpin"}
+                      onChange={(on) => {
+                        toolbar.set(on);
+                        save("Toolbar", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="记录剪贴板历史" subtitle="复制的密码也可能被记下">
+                    <Toggle
+                      checked={clipboardHistory()}
+                      onChange={(on) => {
+                        clipboardHistory.set(on);
+                        save("ClipboardHistory", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="分号、引号选词" subtitle="用引号选词后，引号不能再用来隔开拼音（xi'an）。">
+                    <SelectBox
+                      items={selectKeyItems}
+                      value={selectKeys()}
+                      onChange={(value) => {
+                        selectKeys.set(value);
+                        save("SelectKeys", value);
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="以词定字" subtitle="按 [ 取第一个字，按 ] 取最后一个字">
+                    <Toggle
+                      checked={pickChar()}
+                      onChange={(on) => {
+                        pickChar.set(on);
+                        save("PickChar", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="联想" subtitle="上屏以后给出常跟在后面的词，按 Tab 选">
+                    <Toggle
+                      checked={association()}
+                      onChange={(on) => {
+                        association.set(on);
+                        save("Association", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="中英文之间自动加空格" subtitle="第5章 → 第 5 章">
+                    <Toggle
+                      checked={autoSpace()}
+                      onChange={(on) => {
+                        autoSpace.set(on);
+                        save("AutoSpace", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  {autoSpace() ? (
+                    <SubGroup>
+                      <Row compact title="汉字和英文字母之间">
+                        <Toggle
+                          checked={autoSpaceLetters()}
+                          onChange={(on) => {
+                            autoSpaceLetters.set(on);
+                            save("AutoSpaceLetters", on ? "True" : "False");
+                          }}
+                        />
+                      </Row>
+                      <Row divided compact title="汉字和数字之间">
+                        <Toggle
+                          checked={autoSpaceDigits()}
+                          onChange={(on) => {
+                            autoSpaceDigits.set(on);
+                            save("AutoSpaceDigits", on ? "True" : "False");
+                          }}
+                        />
+                      </Row>
+                    </SubGroup>
+                  ) : null}
+                </Card>
+              </Section>
 
             </>
           ) : current() === 2 ? (
             <>
               {/* 表情：推荐 emoji、表情面板快捷键 */}
-              <Text style={{ color: ui().muted, fontSize: 12 }}>表情</Text>
-              <Card>
-                <Row title="打字时推荐 emoji" subtitle="打「开心」「点赞」时，候选里有对应的 emoji">
-                  <Toggle
-                    checked={emojiSuggest()}
-                    onChange={(on) => {
-                      emojiSuggest.set(on);
-                      save("EmojiSuggest", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row
-                  title="表情面板快捷键"
-                  subtitle={
-                    isLinux
-                      ? "按快捷键打开，打拼音或英文搜 emoji 和符号（xiao、pizza、youjiantou），方向键挑，空格或回车上屏，Esc 关闭。Super 就是 Windows 键。"
-                      : "按快捷键打开，打拼音或英文搜 emoji 和符号（xiao、pizza、youjiantou），方向键挑，空格或回车上屏，Esc 关闭。"
-                  }
-                >
-                  <SelectBox
-                    items={withCurrentKey(emojiKeyPresets, emojiKey())}
-                    value={emojiKey()}
-                    onChange={(value) => {
-                      emojiKey.set(value);
-                      save("EmojiKey", value);
-                    }}
-                  />
-                </Row>
-              </Card>
+              <Section title="表情">
+                <Card>
+                  <Row title="打字时推荐 emoji" subtitle="打「开心」「点赞」时，候选里有对应的 emoji">
+                    <Toggle
+                      checked={emojiSuggest()}
+                      onChange={(on) => {
+                        emojiSuggest.set(on);
+                        save("EmojiSuggest", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row
+                    divided
+                    title="表情面板快捷键"
+                    subtitle={
+                      isLinux
+                        ? "按快捷键打开，打拼音或英文搜 emoji 和符号（xiao、pizza、youjiantou），方向键挑，空格或回车上屏，Esc 关闭。Super 就是 Windows 键。"
+                        : "按快捷键打开，打拼音或英文搜 emoji 和符号（xiao、pizza、youjiantou），方向键挑，空格或回车上屏，Esc 关闭。"
+                    }
+                  >
+                    <SelectBox
+                      items={withCurrentKey(emojiKeyPresets, emojiKey())}
+                      value={emojiKey()}
+                      onChange={(value) => {
+                        emojiKey.set(value);
+                        save("EmojiKey", value);
+                      }}
+                    />
+                  </Row>
+                </Card>
+              </Section>
             </>
           ) : current() === 6 ? (
             <>
               {/* 统计：今日/累计、热力图、类型与模式、最近 30 天 */}
-              <Card>
-                <Row title="记录打字统计" subtitle="只在本机按天记计数，不记打的字">
-                  <Toggle
-                    checked={typingStats()}
-                    onChange={(on) => {
-                      typingStats.set(on);
-                      save("TypingStats", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="清除统计" subtitle="删掉已经记下的全部计数">
-                  <SmallButton title={clearState() || "清除"} onPress={clearStats} />
-                </Row>
-              </Card>
+              <Section title="统计设置">
+                <Card>
+                  <Row title="记录打字统计" subtitle="只在本机按天记计数，不记打的字">
+                    <Toggle
+                      checked={typingStats()}
+                      onChange={(on) => {
+                        typingStats.set(on);
+                        save("TypingStats", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="清除统计" subtitle="删掉已经记下的全部计数">
+                    <SmallButton title={clearState() || "清除"} onPress={clearStats} />
+                  </Row>
+                </Card>
+              </Section>
 
-              <Card>
-                <View style={{ flexDirection: "row", gap: 16 }}>
-                  <Metric
-                    title="今日输入"
-                    value={formatNumber(summary().todayChars)}
-                    unit="字符"
-                    note={
-                      summary().bestDay
-                        ? `单日最多 ${formatNumber(summary().bestChars)} 字符 · ${summary().bestDay}`
-                        : "还没有记录"
-                    }
-                  />
-                  <Metric
-                    title="累计输入"
-                    value={formatNumber(summary().totalChars)}
-                    unit="字符"
-                    note={`日均 ${formatNumber(
-                      summary().recordedDays ? summary().totalChars / summary().recordedDays : 0,
-                    )} 字符 · ${summary().recordedDays} 天有记录`}
-                  />
-                  <Metric
-                    title="今日活跃"
-                    value={formatActive(summary().todayActive)}
-                    note={`累计 ${formatActive(summary().totalActive)}`}
-                  />
-                </View>
-                <View style={{ flexDirection: "row", gap: 16 }}>
-                  <Metric
-                    title="今日速度"
-                    value={`${summary().todaySpeed}`}
-                    unit="字/分钟"
-                    note={
-                      summary().fastestDay
-                        ? `单日最快 ${summary().fastestSpeed} 字/分钟 · ${summary().fastestDay}`
-                        : ""
-                    }
-                  />
-                  <Metric
-                    title="平均速度"
-                    value={`${summary().avgSpeed}`}
-                    unit="字/分钟"
-                    note="汉字与字母 ÷ 活跃时间"
-                  />
-                  <Metric
-                    title="连续天数"
-                    value={`${summary().streak}`}
-                    unit="天"
-                    note={`最长 ${summary().longest} 天`}
-                  />
-                </View>
-              </Card>
+              <Section title="概览">
+                <Card padded>
+                  <View style={{ gap: 14 }}>
+                    <View style={{ flexDirection: "row", gap: 16 }}>
+                      <Metric
+                        title="今日输入"
+                        value={formatNumber(summary().todayChars)}
+                        unit="字符"
+                        accent
+                        note={
+                          summary().bestDay
+                            ? `单日最多 ${formatNumber(summary().bestChars)} 字符 · ${summary().bestDay}`
+                            : "还没有记录"
+                        }
+                      />
+                      <Metric
+                        title="累计输入"
+                        value={formatNumber(summary().totalChars)}
+                        unit="字符"
+                        note={`日均 ${formatNumber(
+                          summary().recordedDays ? summary().totalChars / summary().recordedDays : 0,
+                        )} 字符 · ${summary().recordedDays} 天有记录`}
+                      />
+                      <Metric
+                        title="今日活跃"
+                        value={formatActive(summary().todayActive)}
+                        note={`累计 ${formatActive(summary().totalActive)}`}
+                      />
+                    </View>
+                    <Divider />
+                    <View style={{ flexDirection: "row", gap: 16 }}>
+                      <Metric
+                        title="今日速度"
+                        value={`${summary().todaySpeed}`}
+                        unit="字/分钟"
+                        note={
+                          summary().fastestDay
+                            ? `单日最快 ${summary().fastestSpeed} 字/分钟 · ${summary().fastestDay}`
+                            : ""
+                        }
+                      />
+                      <Metric
+                        title="平均速度"
+                        value={`${summary().avgSpeed}`}
+                        unit="字/分钟"
+                        note="汉字与字母 ÷ 活跃时间"
+                      />
+                      <Metric
+                        title="连续天数"
+                        value={`${summary().streak}`}
+                        unit="天"
+                        note={`最长 ${summary().longest} 天`}
+                      />
+                    </View>
+                  </View>
+                </Card>
+              </Section>
 
               <View
                 style={{
                   flexDirection: "row",
                   backgroundColor: ui().sidebar,
-                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: ui().sidebarBorder,
+                  borderRadius: 10,
                   padding: 3,
                   gap: 2,
                 }}
               >
-                {statsTabs.map((tab) => (
-                  <View
-                    onPress={() => statsTab.set(tab.key)}
-                    style={{
-                      flex: 1,
-                      alignItems: "center",
-                      paddingTop: 6,
-                      paddingBottom: 6,
-                      borderRadius: 6,
-                      backgroundColor: statsTab() === tab.key ? ui().card : "transparent",
-                    }}
-                  >
-                    <Text
+                {statsTabs.map((tab) => {
+                  const active = statsTab() === tab.key;
+                  return (
+                    <View
+                      onPress={() => statsTab.set(tab.key)}
                       style={{
-                        color: statsTab() === tab.key ? ui().text : ui().muted,
-                        fontSize: 13,
+                        flex: 1,
+                        alignItems: "center",
+                        paddingTop: 6,
+                        paddingBottom: 6,
+                        borderRadius: 7,
+                        borderWidth: 1,
+                        borderColor: active ? ui().border : "transparent",
+                        backgroundColor: active ? ui().card : "transparent",
                       }}
                     >
-                      {tab.title}
-                    </Text>
-                  </View>
-                ))}
+                      <Text
+                        style={{
+                          color: active ? ui().accent : ui().muted,
+                          fontSize: 13,
+                          fontWeight: active ? "600" : "500",
+                        }}
+                      >
+                        {tab.title}
+                      </Text>
+                    </View>
+                  );
+                })}
               </View>
 
               {statsTab() === "keys" ? (
                 <>
-                  <Card>
-                    <Text style={{ color: ui().text, fontSize: 14, fontWeight: "800" }}>
-                      按键热力图 · 累计
-                    </Text>
-                    <Text style={{ color: ui().muted, fontSize: 12 }}>
-                      共 {formatNumber(summary().totalKeys)} 次按键，颜色越深按得越多
-                    </Text>
-                    <View style={{ alignItems: "center", gap: 4, paddingTop: 12, paddingBottom: 8 }}>
+                  <Card padded>
+                    <View style={{ gap: 2 }}>
+                      <Text style={{ color: ui().text, fontSize: 14, fontWeight: "700" }}>
+                        按键热力图 · 累计
+                      </Text>
+                      <Text style={{ color: ui().muted, fontSize: 12 }}>
+                        共 {formatNumber(summary().totalKeys)} 次按键，颜色越深按得越多
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: "center", gap: 4, paddingTop: 14, paddingBottom: 10 }}>
                       {keyboardRows.map((row) => (
                         <View style={{ flexDirection: "row", gap: 4 }}>
                           {row.map((key) =>
@@ -2110,14 +2258,14 @@ function App() {
                         </View>
                       ))}
                     </View>
-                    <View style={{ flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 6, marginTop: 10 }}>
+                    <View style={{ flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 6, marginTop: 8 }}>
                       <Text style={{ color: ui().muted, fontSize: 11 }}>少</Text>
                       {[0, 1, 2, 3, 4].map((level) => (
                         <View
                           style={{
                             width: 12,
                             height: 12,
-                            borderRadius: 2,
+                            borderRadius: 3,
                             backgroundColor: heatColor(level, 4),
                           }}
                         />
@@ -2125,47 +2273,75 @@ function App() {
                       <Text style={{ color: ui().muted, fontSize: 11 }}>多</Text>
                     </View>
                   </Card>
-                  <Card>
-                    <Text style={{ color: ui().muted, fontSize: 12 }}>其他键</Text>
-                    {Array.from({ length: Math.ceil(otherKeys(summary().keys).length / 5) }).map(
-                      (_, rowIndex) => (
-                        <View style={{ flexDirection: "row", width: "100%", gap: 6 }}>
-                          {otherKeys(summary().keys)
-                            .slice(rowIndex * 5, rowIndex * 5 + 5)
-                            .map((key) => (
-                              <View style={{ flex: 1 }}>
-                                <KeyChip
-                                  label={key.label}
-                                  count={key.count}
-                                  max={maxKeyCount(summary().keys)}
-                                />
+                  <Card padded>
+                    <View style={{ gap: 10 }}>
+                      <Text style={{ color: ui().muted, fontSize: 12, fontWeight: "600" }}>其他键</Text>
+                      <View style={{ gap: 6 }}>
+                        {Array.from({ length: Math.ceil(otherKeys(summary().keys).length / 5) }).map(
+                          (_, rowIndex) => (
+                            <View style={{ flexDirection: "row", width: "100%", gap: 6 }}>
+                              {otherKeys(summary().keys)
+                                .slice(rowIndex * 5, rowIndex * 5 + 5)
+                                .map((key) => (
+                                  <View style={{ flex: 1 }}>
+                                    <KeyChip
+                                      label={key.label}
+                                      count={key.count}
+                                      max={maxKeyCount(summary().keys)}
+                                    />
+                                  </View>
+                                ))}
+                            </View>
+                          ),
+                        )}
+                      </View>
+                      <Divider />
+                      <Text style={{ color: ui().muted, fontSize: 12, fontWeight: "600" }}>
+                        常用键 Top 5
+                      </Text>
+                      <View style={{ gap: 6 }}>
+                        {Object.entries(summary().keys)
+                          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                          .slice(0, 5)
+                          .map(([code, count], index) => (
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                              <View
+                                style={{
+                                  width: 20,
+                                  height: 20,
+                                  borderRadius: 6,
+                                  backgroundColor: index === 0 ? ui().accentSoft : ui().surfaceSoft,
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    color: index === 0 ? ui().accent : ui().muted,
+                                    fontSize: 11,
+                                    fontWeight: "700",
+                                  }}
+                                >
+                                  {index + 1}
+                                </Text>
                               </View>
-                            ))}
-                        </View>
-                      ),
-                    )}
-                    <View style={{ height: 4 }} />
-                    {Object.entries(summary().keys)
-                      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-                      .slice(0, 5)
-                      .map(([code, count], index) => (
-                        <View
-                          style={{ flexDirection: "row", gap: 8, paddingTop: 2, paddingBottom: 2 }}
-                        >
-                          <Text style={{ color: ui().muted, fontSize: 12, width: 18 }}>{index + 1}</Text>
-                          <Text style={{ color: ui().text, fontSize: 12, flex: 1 }}>
-                            {keyLabel(code)}
-                          </Text>
-                          <Text style={{ color: ui().text, fontSize: 12 }}>
-                            {formatNumber(count)} 次
-                          </Text>
-                        </View>
-                      ))}
+                              <Text style={{ color: ui().text, fontSize: 13, fontWeight: "500", flex: 1 }}>
+                                {keyLabel(code)}
+                              </Text>
+                              <Text style={{ color: ui().muted, fontSize: 12 }}>
+                                {formatNumber(count)} 次
+                              </Text>
+                            </View>
+                          ))}
+                      </View>
+                    </View>
                   </Card>
                 </>
               ) : statsTab() === "trend" ? (
-                <Card>
-                  <Text style={{ color: ui().muted, fontSize: 12 }}>每日趋势 · 近 30 天</Text>
+                <Card padded>
+                  <Text style={{ color: ui().text, fontSize: 14, fontWeight: "700" }}>
+                    每日趋势 · 近 30 天
+                  </Text>
                   {trendPeak() === 0 ? (
                     <Text style={{ color: ui().muted, fontSize: 12, paddingTop: 10 }}>
                       这 30 天还没有输入记录。
@@ -2182,62 +2358,74 @@ function App() {
                           paddingTop: 14,
                         }}
                       >
-                        {summary().recent.map((day) => (
-                          <View
-                            style={{
-                              flex: 1,
-                              height: Math.round((day.chars / Math.max(1, trendPeak())) * 140),
-                              backgroundColor: ui().accent,
-                              borderRadius: 2,
-                            }}
-                          />
-                        ))}
+                        {summary().recent.map((day) => {
+                          const has = day.chars > 0;
+                          const h = has
+                            ? Math.max(4, Math.round((day.chars / Math.max(1, trendPeak())) * 136))
+                            : 2;
+                          return (
+                            <View
+                              style={{
+                                flex: 1,
+                                height: h,
+                                backgroundColor: has ? ui().accent : ui().divider,
+                                borderRadius: 3,
+                              }}
+                            />
+                          );
+                        })}
                       </View>
-                      <View style={{ height: 1, backgroundColor: ui().border, marginTop: 3 }} />
+                      <View style={{ height: 1, backgroundColor: ui().divider, marginTop: 4 }} />
                       <View
                         style={{ flexDirection: "row", justifyContent: "space-between", paddingTop: 6 }}
                       >
-                        <Text style={{ color: ui().muted, fontSize: 12 }}>
+                        <Text style={{ color: ui().muted, fontSize: 11 }}>
                           {summary().recent[0].day.slice(5)}
                         </Text>
-                        <Text style={{ color: ui().muted, fontSize: 12 }}>
+                        <Text style={{ color: ui().muted, fontSize: 11 }}>
                           {summary().recent[summary().recent.length - 1].day.slice(5)}
                         </Text>
                       </View>
-                      <Text style={{ color: ui().muted, fontSize: 12, paddingTop: 6 }}>
+                      <Text style={{ color: ui().muted, fontSize: 12, paddingTop: 8 }}>
                         共 {formatNumber(trendTotal())} 字符 · 最高一天 {formatNumber(trendPeak())} 字符
                       </Text>
                     </>
                   )}
                 </Card>
               ) : statsTab() === "types" ? (
-                <Card>
-                  <Text style={{ color: ui().muted, fontSize: 12 }}>字符类型 · 累计</Text>
+                <Card padded>
+                  <Text style={{ color: ui().text, fontSize: 14, fontWeight: "700" }}>
+                    字符类型 · 累计
+                  </Text>
                   <RatioChart
                     parts={Object.entries(kindNames).map(([key, label]) => ({
                       label,
                       value: summary().kinds[key] ?? 0,
-                      color: kindColors[key] ?? "#C4C9C7",
+                      color: kindColors[key] ?? "#CBD5E4",
                     }))}
                     empty="还没有字符记录。"
                   />
                 </Card>
               ) : statsTab() === "modes" ? (
-                <Card>
-                  <Text style={{ color: ui().muted, fontSize: 12 }}>输入模式 · 累计</Text>
+                <Card padded>
+                  <Text style={{ color: ui().text, fontSize: 14, fontWeight: "700" }}>
+                    输入模式 · 累计
+                  </Text>
                   <RatioChart
                     parts={Object.entries(sourceNames).map(([key, label]) => ({
                       label,
                       value: summary().sources[key] ?? 0,
-                      color: sourceColors[key] ?? "#C4C9C7",
+                      color: sourceColors[key] ?? "#CBD5E4",
                     }))}
                     empty="还没有输入记录。"
                   />
                 </Card>
               ) : statsTab() === "schemes" ? (
-                <Card>
-                  <Text style={{ color: ui().muted, fontSize: 12 }}>方案 · 累计</Text>
-                  <View style={{ paddingTop: 6 }}>
+                <Card padded>
+                  <Text style={{ color: ui().text, fontSize: 14, fontWeight: "700" }}>
+                    方案 · 累计
+                  </Text>
+                  <View style={{ paddingTop: 10 }}>
                     {schemeChart().rows.map((row) => (
                       <BarRow
                         label={row.label}
@@ -2250,20 +2438,22 @@ function App() {
                 </Card>
               ) : (
                 <>
-                  <Card>
-                    <Text style={{ color: ui().muted, fontSize: 12 }}>候选位置 · 累计</Text>
+                  <Card padded>
+                    <Text style={{ color: ui().text, fontSize: 14, fontWeight: "700" }}>
+                      候选位置 · 累计
+                    </Text>
                     {rankChart().total === 0 ? (
                       <Text style={{ color: ui().muted, fontSize: 12, paddingTop: 10 }}>
                         还没有候选记录。选几次候选再回来看看。
                       </Text>
                     ) : (
                       <>
-                        <Text style={{ color: ui().muted, fontSize: 12, paddingTop: 6 }}>
+                        <Text style={{ color: ui().muted, fontSize: 12, paddingTop: 4 }}>
                           首选命中{" "}
                           {Math.round(((rankChart().ranks[0] ?? 0) / rankChart().total) * 100)}%
                           {" · "}共 {formatNumber(rankChart().total)} 次上屏
                         </Text>
-                        <View style={{ paddingTop: 6 }}>
+                        <View style={{ paddingTop: 10 }}>
                           {rankChart().ranks.map((count, index) => (
                             <BarRow
                               label={`第 ${index + 1} 个`}
@@ -2284,14 +2474,16 @@ function App() {
                       </>
                     )}
                   </Card>
-                  <Card>
-                    <Text style={{ color: ui().muted, fontSize: 12 }}>候选位置 · 今日</Text>
+                  <Card padded>
+                    <Text style={{ color: ui().text, fontSize: 14, fontWeight: "700" }}>
+                      候选位置 · 今日
+                    </Text>
                     {todayRankChart().total === 0 ? (
                       <Text style={{ color: ui().muted, fontSize: 12, paddingTop: 10 }}>
                         今天还没有候选记录。
                       </Text>
                     ) : (
-                      <View style={{ paddingTop: 6 }}>
+                      <View style={{ paddingTop: 10 }}>
                         {todayRankChart().ranks.map((count, index) => (
                           <BarRow
                             label={`第 ${index + 1} 个`}
@@ -2314,138 +2506,146 @@ function App() {
                 </>
               )}
 
-              <Text style={{ color: ui().muted, fontSize: 12 }}>
+              <Text style={{ color: ui().muted, fontSize: 12, paddingLeft: 4, paddingRight: 4 }}>
                 速度统计汉字与字母；两次上屏间隔超过 10 秒算休息，不计入活跃时长。统计只在本机，清除后输入法会丢掉攒着的旧计数。
               </Text>
             </>
           ) : current() === 3 ? (
             <>
               {/* 语音：开关、语音键、麦克风、模型下载 */}
-              <Text style={{ color: ui().muted, fontSize: 12 }}>语音输入</Text>
-              <Card>
-                <Row title="语音输入" subtitle={voiceModel() ? "按住语音键说话，松开就上屏" : "先在下面下载语音模型"}>
-                  <Toggle
-                    checked={voiceOn() && voiceModel() !== ""}
-                    disabled={voiceModel() === ""}
-                    onChange={(on) => {
-                      voiceOn.set(on);
-                      save("Voice", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="语音键">
-                  <SelectBox
-                    items={platformVoiceKeyItems}
-                    value={voiceKey()}
-                    onChange={(value) => {
-                      voiceKey.set(value);
-                      save("VoiceKey", value);
-                    }}
-                  />
-                </Row>
-                {isLinux ? (
-                  <Row title="麦克风" subtitle="录音用的输入设备；默认用系统默认设备">
-                    <SelectBox
-                      items={[
-                        { value: "", title: "系统默认" },
-                        ...micDeviceChoices.map((name) => ({ value: name, title: name })),
-                      ]}
-                      value={micDevice()}
-                      onChange={(value) => {
-                        micDevice.set(value);
-                        save("MicDevice", value);
+              <Section title="语音输入">
+                <Card>
+                  <Row title="语音输入" subtitle={voiceModel() ? "按住语音键说话，松开就上屏" : "先在下面下载语音模型"}>
+                    <Toggle
+                      checked={voiceOn() && voiceModel() !== ""}
+                      disabled={voiceModel() === ""}
+                      onChange={(on) => {
+                        voiceOn.set(on);
+                        save("Voice", on ? "True" : "False");
                       }}
                     />
                   </Row>
-                ) : null}
-                <Row
-                  title="同时复制到剪贴板"
-                  subtitle={isLinux ? "要装 wl-clipboard 或 xclip" : "识别结果同步写入系统剪贴板"}
-                >
-                  <Toggle
-                    checked={voiceCopy()}
-                    onChange={(on) => {
-                      voiceCopy.set(on);
-                      save("VoiceCopy", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-              </Card>
+                  <Row divided title="语音键">
+                    <SelectBox
+                      items={platformVoiceKeyItems}
+                      value={voiceKey()}
+                      onChange={(value) => {
+                        voiceKey.set(value);
+                        save("VoiceKey", value);
+                      }}
+                    />
+                  </Row>
+                  {isLinux ? (
+                    <Row divided title="麦克风" subtitle="录音用的输入设备；默认用系统默认设备">
+                      <SelectBox
+                        items={[
+                          { value: "", title: "系统默认" },
+                          ...micDeviceChoices.map((name) => ({ value: name, title: name })),
+                        ]}
+                        value={micDevice()}
+                        onChange={(value) => {
+                          micDevice.set(value);
+                          save("MicDevice", value);
+                        }}
+                      />
+                    </Row>
+                  ) : null}
+                  <Row
+                    divided
+                    title="同时复制到剪贴板"
+                    subtitle={isLinux ? "要装 wl-clipboard 或 xclip" : "识别结果同步写入系统剪贴板"}
+                  >
+                    <Toggle
+                      checked={voiceCopy()}
+                      onChange={(on) => {
+                        voiceCopy.set(on);
+                        save("VoiceCopy", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                </Card>
+              </Section>
 
-              <Text style={{ color: ui().muted, fontSize: 12 }}>识别模型</Text>
-              <Card>
-                <Row title="语音模型" subtitle={voiceModelSubtitle()}>
-                  <SmallButton
-                    title={downloadButtonTitle(voiceBusy(), Boolean(voiceModel()))}
-                    tone={voiceModel() || voiceBusy() ? "plain" : "accent"}
-                    onPress={voiceBusy() ? cancelVoice : voiceModel() ? deleteVoice : downloadVoice}
-                  />
-                </Row>
-              </Card>
+              <Section title="识别模型">
+                <Card>
+                  <Row title="语音模型" subtitle={voiceModelSubtitle()}>
+                    <SmallButton
+                      title={downloadButtonTitle(voiceBusy(), Boolean(voiceModel()))}
+                      tone={voiceModel() || voiceBusy() ? "plain" : "accent"}
+                      onPress={voiceBusy() ? cancelVoice : voiceModel() ? deleteVoice : downloadVoice}
+                    />
+                  </Row>
+                  {voiceBusy() ? (
+                    <View style={{ paddingBottom: 12 }}>
+                      <ProgressBar percent={voiceProgressPercent()} phase={downloadPulse()} />
+                    </View>
+                  ) : null}
+                </Card>
+              </Section>
             </>
           ) : current() === 4 ? (
             <>
               {/* 翻译：引擎、目标语言、服务商、测试连接 */}
-              <Text style={{ color: ui().muted, fontSize: 12 }}>互译</Text>
-              <Card>
-                <Row title="互译" subtitle="单按 Shift 切到「译」，照常打中文，停一下就翻成外文。回车用译文，Shift+回车用原文，Esc 取消。">
-                  <Toggle
-                    checked={translateOn()}
-                    onChange={(on) => {
-                      translateOn.set(on);
-                      save("Translate", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="翻译成" subtitle="中文翻成这种语言；这种语言（和别的外文）翻成中文。">
-                  <SelectBox
-                    items={translateTargetItems}
-                    value={translateTarget()}
-                    onChange={(value) => {
-                      translateTarget.set(value);
-                      save("TranslateTarget", value);
-                    }}
-                  />
-                </Row>
-                <Row title="正式语气" subtitle="默认是聊天的口吻">
-                  <Toggle
-                    checked={translateFormal()}
-                    onChange={(on) => {
-                      translateFormal.set(on);
-                      save("TranslateFormal", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="翻译引擎" subtitle={translateEngineNotes[engineOf(translateLocal(), translateBase())]}>
-                  <SelectBox
-                    items={translateEngineItems}
-                    value={engineOf(translateLocal(), translateBase())}
-                    onChange={(value) => {
-                      if (value === "local") {
-                        translateLocal.set(true);
-                        Config.set("TranslateLocal", "True");
-                      } else if (value === "bilibili") {
-                        translateLocal.set(false);
-                        translateBase.set(BILIBILI_URL);
-                        Config.set("TranslateLocal", "False");
-                        Config.set("TranslateBaseUrl", BILIBILI_URL);
-                      } else {
-                        translateLocal.set(false);
-                        Config.set("TranslateLocal", "False");
-                        translateBase.set(customBase());
-                        translateModel.set(customModel());
-                        Config.set("TranslateBaseUrl", customBase());
-                        Config.set("TranslateModel", customModel());
-                      }
-                      reloadSoon();
-                    }}
-                  />
-                </Row>
-              </Card>
+              <Section title="互译">
+                <Card>
+                  <Row title="互译" subtitle="单按 Shift 切到「译」，照常打中文，停一下就翻成外文。回车用译文，Shift+回车用原文，Esc 取消。">
+                    <Toggle
+                      checked={translateOn()}
+                      onChange={(on) => {
+                        translateOn.set(on);
+                        save("Translate", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="翻译成" subtitle="中文翻成这种语言；这种语言（和别的外文）翻成中文。">
+                    <SelectBox
+                      items={translateTargetItems}
+                      value={translateTarget()}
+                      onChange={(value) => {
+                        translateTarget.set(value);
+                        save("TranslateTarget", value);
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="正式语气" subtitle="默认是聊天的口吻">
+                    <Toggle
+                      checked={translateFormal()}
+                      onChange={(on) => {
+                        translateFormal.set(on);
+                        save("TranslateFormal", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="翻译引擎" subtitle={translateEngineNotes[engineOf(translateLocal(), translateBase())]}>
+                    <SelectBox
+                      items={translateEngineItems}
+                      value={engineOf(translateLocal(), translateBase())}
+                      onChange={(value) => {
+                        if (value === "local") {
+                          translateLocal.set(true);
+                          Config.set("TranslateLocal", "True");
+                        } else if (value === "bilibili") {
+                          translateLocal.set(false);
+                          translateBase.set(BILIBILI_URL);
+                          Config.set("TranslateLocal", "False");
+                          Config.set("TranslateBaseUrl", BILIBILI_URL);
+                        } else {
+                          translateLocal.set(false);
+                          Config.set("TranslateLocal", "False");
+                          translateBase.set(customBase());
+                          translateModel.set(customModel());
+                          Config.set("TranslateBaseUrl", customBase());
+                          Config.set("TranslateModel", customModel());
+                        }
+                        reloadSoon();
+                      }}
+                    />
+                  </Row>
+                </Card>
+              </Section>
 
               {engineOf(translateLocal(), translateBase()) !== "local" ? (
-                <>
-                  <Text style={{ color: ui().muted, fontSize: 12 }}>翻译服务</Text>
+                <Section title="翻译服务">
                   <Card>
                     {engineOf(translateLocal(), translateBase()) === "custom" ? (
                       <>
@@ -2456,7 +2656,7 @@ function App() {
                             onChange={applyProvider}
                           />
                         </Row>
-                        <Row title="接口地址" subtitle="OpenAI 格式，最后不用带 /chat/completions">
+                        <Row divided title="接口地址" subtitle="OpenAI 格式，最后不用带 /chat/completions">
                           <InputBox
                             value={translateBase()}
                             placeholder="https://api.example.com/v1"
@@ -2468,7 +2668,7 @@ function App() {
                             }}
                           />
                         </Row>
-                        <Row title="API Key" subtitle="只存在这台电脑上；本机服务可以不填">
+                        <Row divided title="API Key" subtitle="只存在这台电脑上；本机服务可以不填">
                           <InputBox
                             value={translateKey()}
                             masked={!keyVisible()}
@@ -2485,7 +2685,7 @@ function App() {
                             }
                           />
                         </Row>
-                        <Row title="模型" subtitle="留空用服务商的默认模型">
+                        <Row divided title="模型" subtitle="留空用服务商的默认模型">
                           <InputBox
                             value={translateModel()}
                             placeholder="deepseek-chat"
@@ -2583,16 +2783,22 @@ function App() {
                         </Row>
                       </>
                     ) : null}
-                    <Row title="测试连接" subtitle={testState() || "用「你好」试一下"}>
-                      <SmallButton title="测试" onPress={runTranslateTest} />
+                    <Row
+                      divided={engineOf(translateLocal(), translateBase()) === "custom"}
+                      title="测试连接"
+                      subtitle={testState() || "用「你好」试一下"}
+                    >
+                      <SmallButton title="测试" tone="soft" onPress={runTranslateTest} />
                     </Row>
                   </Card>
-                </>
+                </Section>
               ) : null}
 
               {engineOf(translateLocal(), translateBase()) === "bilibili" ? (
-                <>
-                  <Text style={{ color: ui().muted, fontSize: 12 }}>哔哩哔哩 Index-Translate</Text>
+                <Section
+                  title="哔哩哔哩 Index-Translate"
+                  note="要翻译的文字会发到哔哩哔哩的服务器（index-translate.bilibili.com）"
+                >
                   <Card>
                     <Row title="模型" subtitle="2B 最快；9B 译得更好一点，稍慢；35B-A3B 是预览版">
                       <SelectBox
@@ -2604,19 +2810,18 @@ function App() {
                         }}
                       />
                     </Row>
-                    <Row title="测试连接" subtitle={testState() || "用「你好」试一下"}>
-                      <SmallButton title="测试" onPress={runTranslateTest} />
+                    <Row divided title="测试连接" subtitle={testState() || "用「你好」试一下"}>
+                      <SmallButton title="测试" tone="soft" onPress={runTranslateTest} />
                     </Row>
                   </Card>
-                  <Text style={{ color: ui().muted, fontSize: 12 }}>
-                    要翻译的文字会发到哔哩哔哩的服务器（index-translate.bilibili.com）
-                  </Text>
-                </>
+                </Section>
               ) : null}
 
               {engineOf(translateLocal(), translateBase()) === "local" ? (
-                <>
-                  <Text style={{ color: ui().muted, fontSize: 12 }}>离线翻译模型</Text>
+                <Section
+                  title="离线翻译模型"
+                  note="模型属于腾讯，用的是《腾讯混元社区许可协议》：不适用于欧盟、英国和韩国境内，月活超过 1 亿的产品要另外向腾讯申请。模型从 Hugging Face 下载，ArchType 不分发它。"
+                >
                   <Card>
                     <Row title="翻译模型" subtitle={localSubtitle()}>
                       {localMissing() === "llama" && !localDownloadSupported ? null : (
@@ -2633,8 +2838,14 @@ function App() {
                         />
                       )}
                     </Row>
+                    {localBusy() ? (
+                      <View style={{ paddingBottom: 12 }}>
+                        <ProgressBar percent={localProgressPercent()} phase={downloadPulse()} />
+                      </View>
+                    ) : null}
                     {!localDownloadSupported || translateLlamaServer() !== "" ? (
                       <Row
+                        divided
                         title="llama-server 路径"
                         subtitle="留空则从 PATH 或内置目录自动查找"
                       >
@@ -2650,203 +2861,223 @@ function App() {
                       </Row>
                     ) : null}
                   </Card>
-                  <Text style={{ color: ui().muted, fontSize: 12 }}>
-                    模型属于腾讯，用的是《腾讯混元社区许可协议》：不适用于欧盟、英国和韩国境内，月活超过 1 亿的产品要另外向腾讯申请。模型从 Hugging Face 下载，ArchType 不分发它。
-                  </Text>
-                </>
+                </Section>
               ) : null}
             </>
           ) : current() === 5 ? (
-            <>
-              {/* 自定义词：添加、删除、导入导出 */}
-              <Text style={{ color: ui().muted, fontSize: 12 }}>自定义词</Text>
-              <Card>
-                <Row title="词" subtitle="编码会按词自动填好，多音字请检查">
-                  <InputBox
-                    value={customWord()}
-                    placeholder="例如：ArchType"
-                    onChange={onCustomWordChange}
-                  />
-                </Row>
-                <Row title="编码" subtitle="拼音（空格分开音节），也可以是 mail 这类字母">
-                  <InputBox
-                    value={customPinyin()}
-                    placeholder="例如：arch 或 ni hao"
-                    onChange={onCustomPinyinChange}
-                  />
-                </Row>
-                <Row title="添加" subtitle={customMessage()}>
-                  <SmallButton title="添加" tone="accent" onPress={addCustomWord} />
-                </Row>
-              </Card>
-              <Card>
-                <Row title="搜索" subtitle="按词或编码过滤">
-                  <InputBox
-                    value={customSearch()}
-                    placeholder="输入词或编码"
-                    onChange={(value) => customSearch.set(value)}
-                  />
-                </Row>
-                <Row
-                  title="导入导出"
-                  subtitle={
-                    isWindows
-                      ? "下载\\archtype-custom-words.tsv"
-                      : "~/Downloads/archtype-custom-words.tsv"
-                  }
-                >
-                  <SmallButton title="导出" onPress={exportCustomWords} />
-                  <SmallButton title="导入" onPress={importCustomWords} />
-                </Row>
-              </Card>
-              <Card>
-                {customWords().trim() ? (
-                  (() => {
-                    const query = customSearch().trim().toLowerCase();
-                    const rows = customWords()
-                      .split("\n")
-                      .filter((line) => line.trim() !== "" && !line.trimStart().startsWith("#"))
-                      .filter((line) => {
-                        if (query === "") return true;
-                        const parts = line.split("\t");
-                        return (parts[1] ?? "").toLowerCase().includes(query)
-                          || (parts[0] ?? "").toLowerCase().includes(query);
-                      });
-                    return rows.length > 0 ? (
-                      rows.map((line) => {
-                        const parts = line.split("\t");
-                        const word = parts[1] ?? parts[0];
-                        return (
-                          <Row title={word} subtitle={`编码 ${parts[0] ?? ""}`}>
-                            <SmallButton title="删除" onPress={() => removeCustomWord(word)} />
-                          </Row>
-                        );
-                      })
-                    ) : (
-                      <Row title="没找到" subtitle="换个词或编码再搜" />
-                    );
-                  })()
-                ) : (
-                  <Row title="还没有自定义词" subtitle="在上面的卡片里添加" />
-                )}
-              </Card>
-            </>
+            (() => {
+              const allLines = customWords()
+                .split("\n")
+                .filter((line) => line.trim() !== "" && !line.trimStart().startsWith("#"));
+              const query = customSearch().trim().toLowerCase();
+              const matched = allLines.filter((line) => {
+                if (query === "") return true;
+                const parts = line.split("\t");
+                return (
+                  (parts[1] ?? "").toLowerCase().includes(query) ||
+                  (parts[0] ?? "").toLowerCase().includes(query)
+                );
+              });
+              return (
+                <>
+                  {/* 自定义词：添加、删除、导入导出 */}
+                  <Section title="添加词条">
+                    <Card>
+                      <Row title="词" subtitle="编码会按词自动填好，多音字请检查">
+                        <InputBox
+                          value={customWord()}
+                          placeholder="例如：ArchType"
+                          onChange={onCustomWordChange}
+                        />
+                      </Row>
+                      <Row divided title="编码" subtitle="拼音（空格分开音节），也可以是 mail 这类字母">
+                        <InputBox
+                          value={customPinyin()}
+                          placeholder="例如：arch 或 ni hao"
+                          onChange={onCustomPinyinChange}
+                        />
+                      </Row>
+                      <Row divided title="添加" subtitle={customMessage() || "添加到本机 custom.tsv，立即生效"}>
+                        <SmallButton title="添加" tone="accent" onPress={addCustomWord} />
+                      </Row>
+                    </Card>
+                  </Section>
+
+                  <Section title="搜索与备份">
+                    <Card>
+                      <Row title="搜索" subtitle="按词或编码过滤">
+                        <InputBox
+                          value={customSearch()}
+                          placeholder="输入词或编码"
+                          onChange={(value) => customSearch.set(value)}
+                        />
+                      </Row>
+                      <Row
+                        divided
+                        title="导入导出"
+                        subtitle={
+                          isWindows
+                            ? "下载\\archtype-custom-words.tsv"
+                            : "~/Downloads/archtype-custom-words.tsv"
+                        }
+                      >
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                          <SmallButton title="导出" onPress={exportCustomWords} />
+                          <SmallButton title="导入" tone="soft" onPress={importCustomWords} />
+                        </View>
+                      </Row>
+                    </Card>
+                  </Section>
+
+                  <Section
+                    title="已保存词条"
+                    badge={allLines.length > 0 ? `${matched.length} / ${allLines.length} 条` : undefined}
+                  >
+                    <Card>
+                      {allLines.length > 0 ? (
+                        matched.length > 0 ? (
+                          matched.map((line, idx) => {
+                            const parts = line.split("\t");
+                            const code = parts[0] ?? "";
+                            const word = parts[1] ?? code;
+                            return (
+                              <Row divided={idx > 0} title={word}>
+                                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                                  {code ? <Badge label={code} tone="soft" /> : null}
+                                  <SmallButton title="删除" onPress={() => removeCustomWord(word)} />
+                                </View>
+                              </Row>
+                            );
+                          })
+                        ) : (
+                          <Row title="没找到" subtitle="换个词或编码再搜" />
+                        )
+                      ) : (
+                        <Row title="还没有自定义词" subtitle="在上面的卡片里添加" />
+                      )}
+                    </Card>
+                  </Section>
+                </>
+              );
+            })()
           ) : current() === 7 ? (
             <>
               {/* 更新：检查更新、下载安装、自动检查与 Beta */}
-              <Text style={{ color: ui().muted, fontSize: 12 }}>版本</Text>
-              <Card>
-                <Row title={`当前版本 ${Config.version()}`} subtitle={updateSource}>
-                  <SmallButton title="检查更新" onPress={runCheckUpdate} />
-                </Row>
-                <Row
-                  title={updateTitle()}
-                  subtitle={
-                    updateTag() !== "" && updatePlanData()?.reason
-                      ? `${updateState()}｜${updatePlanData()?.reason}`
-                      : updateState()
-                  }
-                >
-                  {updatePlanData()?.can_install ? (
-                    updateInstallBusy() ? (
-                      <SmallButton title="取消" onPress={() => Config.updateInstallCancel()} />
-                    ) : (
-                      <SmallButton title="下载并安装" tone="accent" onPress={startUpdateInstall} />
-                    )
-                  ) : updateTag() !== "" && updateUrl() ? (
-                    <SmallButton
-                      title="打开安装说明"
-                      onPress={() => Config.openUrl(installGuideUrl)}
-                    />
-                  ) : null}
-                </Row>
-                {updateInstallBusy() ? (
-                  <View style={{ paddingTop: 10, paddingBottom: 10, gap: 8 }}>
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 12,
-                      }}
-                    >
-                      <Text style={{ color: ui().text, fontSize: 13 }}>{installStatusText()}</Text>
-                      {updateProgressPercent() !== null ? (
-                        <Text style={{ color: ui().accent, fontSize: 12, fontWeight: "700" }}>
-                          {updateProgressPercent()}%
-                        </Text>
-                      ) : null}
-                    </View>
-                    <ProgressBar percent={updateProgressPercent()} phase={updatePulse()} />
-                  </View>
-                ) : installStatusText() !== "" ? (
+              <Section title="版本">
+                <Card>
+                  <Row title={`当前版本 ${Config.version()}`} subtitle={updateSource}>
+                    <SmallButton title="检查更新" tone="soft" onPress={runCheckUpdate} />
+                  </Row>
                   <Row
-                    title={installStatusText()}
+                    divided
+                    title={updateTitle()}
                     subtitle={
-                      updateInstallState().startsWith("done:")
-                        ? isWindows
-                          ? "装好了重新打开设置或重开应用生效"
-                          : isMac
-                            ? "装好了重新打开设置生效"
-                            : "装好了重启一次 fcitx5"
-                        : undefined
+                      updateTag() !== "" && updatePlanData()?.reason
+                        ? `${updateState()}｜${updatePlanData()?.reason}`
+                        : updateState()
                     }
                   >
-                    {updateInstallState().startsWith("done:") ? (
+                    {updatePlanData()?.can_install ? (
+                      updateInstallBusy() ? (
+                        <SmallButton title="取消" onPress={() => Config.updateInstallCancel()} />
+                      ) : (
+                        <SmallButton title="下载并安装" tone="accent" onPress={startUpdateInstall} />
+                      )
+                    ) : updateTag() !== "" && updateUrl() ? (
                       <SmallButton
-                        title={isLinux ? "重启输入法" : "重新打开设置"}
-                        tone="accent"
-                        onPress={() => Config.updateFinishRestart()}
+                        title="打开安装说明"
+                        onPress={() => Config.openUrl(installGuideUrl)}
                       />
                     ) : null}
                   </Row>
-                ) : null}
-              </Card>
+                  {updateInstallBusy() ? (
+                    <>
+                      <Divider />
+                      <View style={{ paddingTop: 12, paddingBottom: 12, gap: 8 }}>
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 12,
+                          }}
+                        >
+                          <Text style={{ color: ui().text, fontSize: 13 }}>{installStatusText()}</Text>
+                          {updateProgressPercent() !== null ? (
+                            <Text style={{ color: ui().accent, fontSize: 12, fontWeight: "700" }}>
+                              {updateProgressPercent()}%
+                            </Text>
+                          ) : null}
+                        </View>
+                        <ProgressBar percent={updateProgressPercent()} phase={updatePulse()} />
+                      </View>
+                    </>
+                  ) : installStatusText() !== "" ? (
+                    <Row
+                      divided
+                      title={installStatusText()}
+                      subtitle={
+                        updateInstallState().startsWith("done:")
+                          ? isWindows
+                            ? "装好了重新打开设置或重开应用生效"
+                            : isMac
+                              ? "装好了重新打开设置生效"
+                              : "装好了重启一次 fcitx5"
+                          : undefined
+                      }
+                    >
+                      {updateInstallState().startsWith("done:") ? (
+                        <SmallButton
+                          title={isLinux ? "重启输入法" : "重新打开设置"}
+                          tone="accent"
+                          onPress={() => Config.updateFinishRestart()}
+                        />
+                      ) : null}
+                    </Row>
+                  ) : null}
+                </Card>
+              </Section>
 
               {updateNotes() ? (
-                <>
-                  <Text style={{ color: ui().muted, fontSize: 12 }}>更新内容</Text>
-                  <Card>
+                <Section title="更新内容">
+                  <Card padded>
                     <TextView
                       markdown={updateNotes()}
                       selectable
                       onLinkPress={(event) => Config.openUrl(event.url)}
                     />
                   </Card>
-                </>
+                </Section>
               ) : null}
 
-              <Text style={{ color: ui().muted, fontSize: 12 }}>自动</Text>
-              <Card>
-                <Row title="自动检查更新" subtitle="有新版本时发通知">
-                  <Toggle
-                    checked={checkUpdate()}
-                    onChange={(on) => {
-                      checkUpdate.set(on);
-                      save("CheckUpdate", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-                <Row title="Beta 计划" subtitle="也接收预发布版的更新">
-                  <Toggle
-                    checked={betaUpdates()}
-                    onChange={(on) => {
-                      betaUpdates.set(on);
-                      save("BetaUpdates", on ? "True" : "False");
-                    }}
-                  />
-                </Row>
-              </Card>
+              <Section title="自动">
+                <Card>
+                  <Row title="自动检查更新" subtitle="有新版本时发通知">
+                    <Toggle
+                      checked={checkUpdate()}
+                      onChange={(on) => {
+                        checkUpdate.set(on);
+                        save("CheckUpdate", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                  <Row divided title="Beta 计划" subtitle="也接收预发布版的更新">
+                    <Toggle
+                      checked={betaUpdates()}
+                      onChange={(on) => {
+                        betaUpdates.set(on);
+                        save("BetaUpdates", on ? "True" : "False");
+                      }}
+                    />
+                  </Row>
+                </Card>
+              </Section>
             </>
           ) : (
             <Card>
               <Row title={pages[current()]} subtitle="这一页的设置在逐步迁移中" />
             </Card>
           )}
-
-          <Text style={{ color: ui().muted, fontSize: 12 }}>
-            ArchType 设置 · 版本 {Config.version()}
-          </Text>
           </View>
         </Scroll>
       </View>

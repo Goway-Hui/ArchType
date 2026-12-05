@@ -1,4 +1,4 @@
-// 设置界面复用的基础控件：卡片、一行设置、下拉、开关、小按钮……
+// 设置界面复用的基础控件：分组、卡片、分隔线、一行设置、嵌套子组、下拉、开关、小按钮、进度条……
 // 样式都从 theme.ts 的 ui() 取，不在这里写死颜色。
 import { Text, View } from "nsh";
 import { Button, Input, Select, Switch } from "nsh/base";
@@ -8,15 +8,19 @@ import { ui } from "./theme";
 export function SmallButton(props: {
   title: string;
   onPress: () => void;
-  tone?: "accent" | "plain";
+  tone?: "accent" | "soft" | "plain";
   disabled?: boolean;
 }) {
+  const tone = props.tone ?? "plain";
+  const bg = tone === "accent" ? ui().accent : tone === "soft" ? ui().accentSoft : ui().card;
+  const border = tone === "accent" ? ui().accent : tone === "soft" ? ui().sidebarBorder : ui().border;
+  const color = tone === "accent" ? "white" : tone === "soft" ? ui().accent : ui().text;
   return (
     <View
       style={{
-        backgroundColor: props.tone === "accent" ? ui().accent : ui().card,
+        backgroundColor: bg,
         borderWidth: 1,
-        borderColor: props.tone === "accent" ? ui().accent : ui().border,
+        borderColor: border,
         borderRadius: 8,
         opacity: props.disabled ? 0.5 : 1,
       }}
@@ -24,12 +28,13 @@ export function SmallButton(props: {
       <Button onPress={props.onPress} disabled={props.disabled}>
         <Text
           style={{
-            color: props.tone === "accent" ? "white" : ui().text,
+            color,
             fontSize: 13,
-            paddingLeft: 12,
-            paddingRight: 12,
-            paddingTop: 4,
-            paddingBottom: 4,
+            fontWeight: tone === "accent" ? "600" : "500",
+            paddingLeft: 13,
+            paddingRight: 13,
+            paddingTop: 5,
+            paddingBottom: 5,
           }}
         >
           {props.title}
@@ -53,13 +58,13 @@ export function InputBox(props: {
         flexDirection: "row",
         alignItems: "center",
         gap: 4,
-        backgroundColor: ui().page,
+        backgroundColor: ui().surfaceSoft,
         borderWidth: 1,
         borderColor: ui().border,
         borderRadius: 8,
-        width: props.width ?? 240,
+        width: props.width ?? 248,
         flexShrink: 0,
-        paddingRight: props.suffix ? 6 : 0,
+        paddingRight: props.suffix ? 5 : 0,
       }}
     >
       <Input
@@ -71,8 +76,8 @@ export function InputBox(props: {
           color: ui().text,
           paddingLeft: 10,
           paddingRight: 10,
-          paddingTop: 6,
-          paddingBottom: 6,
+          paddingTop: 7,
+          paddingBottom: 7,
           fontSize: 13,
         }}
         onChange={(event) => props.onChange(event.value)}
@@ -82,7 +87,40 @@ export function InputBox(props: {
   );
 }
 
-export function Card(props: { children: JSX.Element }) {
+export function Section(props: {
+  title?: string;
+  badge?: string;
+  note?: string;
+  children: JSX.Element;
+}) {
+  return (
+    <View style={{ gap: 8 }}>
+      {props.title ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingLeft: 4,
+            paddingRight: 4,
+          }}
+        >
+          <Text style={{ color: ui().muted, fontSize: 12, fontWeight: "600" }}>{props.title}</Text>
+          {props.badge ? <Badge label={props.badge} tone="soft" /> : null}
+        </View>
+      ) : null}
+      {props.children}
+      {props.note ? (
+        <Text style={{ color: ui().muted, fontSize: 12, paddingLeft: 4, paddingRight: 4 }}>
+          {props.note}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+export function Card(props: { padded?: boolean; children: JSX.Element }) {
+  const padV = props.padded ? 18 : 6;
   return (
     <View
       style={{
@@ -92,8 +130,8 @@ export function Card(props: { children: JSX.Element }) {
         borderColor: ui().border,
         paddingLeft: 20,
         paddingRight: 20,
-        paddingTop: 18,
-        paddingBottom: 18,
+        paddingTop: padV,
+        paddingBottom: padV,
       }}
     >
       {props.children}
@@ -101,26 +139,99 @@ export function Card(props: { children: JSX.Element }) {
   );
 }
 
-export function Row(props: { title: string; subtitle?: string; children?: JSX.Element }) {
+export function Divider() {
+  return <View style={{ height: 1, backgroundColor: ui().divider }} />;
+}
+
+export function SubGroup(props: { children: JSX.Element }) {
   return (
     <View
       style={{
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "space-between",
-        paddingTop: 10,
-        paddingBottom: 10,
-        gap: 16,
+        backgroundColor: ui().surfaceSoft,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: ui().divider,
+        paddingLeft: 14,
+        paddingRight: 14,
+        paddingTop: 2,
+        paddingBottom: 2,
+        marginTop: 2,
+        marginBottom: 10,
       }}
     >
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text style={{ color: ui().text, fontSize: 15 }}>{props.title}</Text>
-        {props.subtitle ? (
-          <Text style={{ color: ui().muted, fontSize: 12 }}>{props.subtitle}</Text>
-        ) : null}
-      </View>
       {props.children}
     </View>
+  );
+}
+
+export function Badge(props: { label: string; tone?: "accent" | "soft" | "muted" }) {
+  const tone = props.tone ?? "accent";
+  const bg = tone === "muted" ? ui().surfaceSoft : ui().accentSoft;
+  const color = tone === "muted" ? ui().muted : ui().accent;
+  return (
+    <View
+      style={{
+        backgroundColor: bg,
+        borderRadius: 999,
+        paddingLeft: 8,
+        paddingRight: 8,
+        paddingTop: 2,
+        paddingBottom: 2,
+      }}
+    >
+      <Text style={{ color, fontSize: 11, fontWeight: "600" }}>{props.label}</Text>
+    </View>
+  );
+}
+
+export function StatusDot(props: { color: string }) {
+  return (
+    <View
+      style={{
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+        backgroundColor: props.color,
+        flexShrink: 0,
+      }}
+    />
+  );
+}
+
+export function Row(props: {
+  title: string;
+  subtitle?: string;
+  divided?: boolean;
+  compact?: boolean;
+  leading?: JSX.Element;
+  children?: JSX.Element;
+}) {
+  const padV = props.compact ? 9 : 12;
+  return (
+    <>
+      {props.divided ? <Divider /> : null}
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          paddingTop: padV,
+          paddingBottom: padV,
+          gap: 16,
+        }}
+      >
+        <View style={{ flex: 1, gap: 3 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            {props.leading}
+            <Text style={{ color: ui().text, fontSize: 14, fontWeight: "500" }}>{props.title}</Text>
+          </View>
+          {props.subtitle ? (
+            <Text style={{ color: ui().muted, fontSize: 12 }}>{props.subtitle}</Text>
+          ) : null}
+        </View>
+        {props.children}
+      </View>
+    </>
   );
 }
 
@@ -143,7 +254,7 @@ export function SelectBox(props: {
         borderColor: ui().border,
         borderRadius: 10,
         padding: 4,
-        minWidth: 160,
+        minWidth: 168,
       }}
       renderItem={(entry) => {
         const chosen = entry.value === props.value;
@@ -159,19 +270,19 @@ export function SelectBox(props: {
               paddingTop: 8,
               paddingBottom: 8,
               borderRadius: 6,
-              backgroundColor: chosen ? ui().sidebar : ui().card,
+              backgroundColor: chosen ? ui().accentSoft : ui().card,
             }}
           >
             <Text
               style={{
                 color: chosen ? ui().accent : ui().text,
                 fontSize: 13,
-                fontWeight: chosen ? "700" : "400",
+                fontWeight: chosen ? "600" : "400",
               }}
             >
               {entry.title}
             </Text>
-            {chosen ? <Text style={{ color: ui().accent, fontSize: 12 }}>✓</Text> : null}
+            {chosen ? <Text style={{ color: ui().accent, fontSize: 12, fontWeight: "700" }}>✓</Text> : null}
           </View>
         );
       }}
@@ -183,13 +294,13 @@ export function SelectBox(props: {
             gap: 8,
             paddingTop: 6,
             paddingBottom: 6,
-            paddingLeft: 10,
+            paddingLeft: 11,
             paddingRight: 10,
-            borderRadius: 6,
+            borderRadius: 8,
             borderWidth: 1,
             borderColor: ui().border,
             backgroundColor: ui().card,
-            minWidth: 120,
+            minWidth: 124,
             justifyContent: "space-between",
           }}
         >
@@ -203,17 +314,19 @@ export function SelectBox(props: {
   );
 }
 
-// 标题右侧的窗口按钮:圆形浅底,和旧版 HeaderBar 的三个钮一样。
+// 标题右侧的窗口按钮：柔和圆形浅蓝灰底，融入蓝白风格。
 export function WindowButton(props: { title: string; onPress: () => void; children: JSX.Element }) {
   return (
     <View
       accessibilityLabel={props.title}
       onPress={props.onPress}
       style={{
-        width: 26,
-        height: 26,
-        borderRadius: 13,
-        backgroundColor: ui().border,
+        width: 28,
+        height: 28,
+        borderRadius: 14,
+        backgroundColor: ui().surfaceSoft,
+        borderWidth: 1,
+        borderColor: ui().border,
         alignItems: "center",
         justifyContent: "center",
       }}
@@ -223,36 +336,68 @@ export function WindowButton(props: { title: string; onPress: () => void; childr
   );
 }
 
-// 带加减号的数字输入：nsh 的 NumberInput 把数字夹在两个按钮中间，自己排一行。
+// 一体化分段步进器：[ − | 数值 | + ]
 export function StepInput(props: {
   value: number;
   min: number;
   max: number;
   onChange: (value: number) => void;
 }) {
-  // 样式写成函数:ui() 在 View 的属性求值时读,主题一换就重算。
-  const buttonStyle = () => ({
-    width: 24,
-    height: 24,
-    alignItems: "center" as const,
-    justifyContent: "center" as const,
-    backgroundColor: ui().card,
-    borderWidth: 1,
-    borderColor: ui().border,
-    borderRadius: 6,
-  });
+  const atMin = props.value <= props.min;
+  const atMax = props.value >= props.max;
   return (
-    <View style={{ flexDirection: "row", alignItems: "center" }}>
-      <View style={buttonStyle()}>
-        <Button onPress={() => props.onChange(Math.max(props.min, props.value - 1))}>
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: ui().card,
+        borderWidth: 1,
+        borderColor: ui().border,
+        borderRadius: 8,
+      }}
+    >
+      <View
+        style={{
+          width: 28,
+          height: 28,
+          alignItems: "center",
+          justifyContent: "center",
+          opacity: atMin ? 0.35 : 1,
+        }}
+      >
+        <Button
+          disabled={atMin}
+          onPress={() => props.onChange(Math.max(props.min, props.value - 1))}
+        >
           <Text style={{ color: ui().text, fontSize: 15 }}>−</Text>
         </Button>
       </View>
-      <Text style={{ color: ui().text, fontSize: 13, width: 34, textAlign: "center" }}>
+      <View style={{ width: 1, height: 16, backgroundColor: ui().divider }} />
+      <Text
+        style={{
+          color: ui().text,
+          fontSize: 13,
+          fontWeight: "600",
+          width: 36,
+          textAlign: "center",
+        }}
+      >
         {props.value}
       </Text>
-      <View style={buttonStyle()}>
-        <Button onPress={() => props.onChange(Math.min(props.max, props.value + 1))}>
+      <View style={{ width: 1, height: 16, backgroundColor: ui().divider }} />
+      <View
+        style={{
+          width: 28,
+          height: 28,
+          alignItems: "center",
+          justifyContent: "center",
+          opacity: atMax ? 0.35 : 1,
+        }}
+      >
+        <Button
+          disabled={atMax}
+          onPress={() => props.onChange(Math.min(props.max, props.value + 1))}
+        >
           <Text style={{ color: ui().text, fontSize: 15 }}>+</Text>
         </Button>
       </View>
@@ -268,7 +413,8 @@ export function RadioDot(props: { selected: boolean }) {
         height: 18,
         borderRadius: 9,
         borderWidth: 2,
-        borderColor: props.selected ? ui().accent : ui().muted,
+        borderColor: props.selected ? ui().accent : ui().trackOff,
+        backgroundColor: props.selected ? ui().accentSoft : "transparent",
         alignItems: "center",
         justifyContent: "center",
       }}
@@ -289,7 +435,7 @@ export function ProgressBar(props: { percent: number | null; phase?: number }) {
           width: "100%",
           height: 6,
           borderRadius: 3,
-          backgroundColor: ui().border,
+          backgroundColor: ui().divider,
         }}
       >
         <View
@@ -314,7 +460,7 @@ export function ProgressBar(props: { percent: number | null; phase?: number }) {
         width: "100%",
         height: 6,
         borderRadius: 3,
-        backgroundColor: ui().border,
+        backgroundColor: ui().divider,
       }}
     >
       {left > 0 ? <View style={{ flex: left }} /> : null}
