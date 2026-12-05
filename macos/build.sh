@@ -127,7 +127,7 @@ pkgbuild --analyze --root "$pkgroot" "$work/component.plist" >/dev/null
 # 不许「搬家」：机器上别处（比如构建目录）有同 ID 的 ArchType.app 时，安装器会去升级那个，装不到输入法目录
 plutil -replace 0.BundleIsRelocatable -bool NO "$work/component.plist"
 plutil -replace 0.BundleIsVersionChecked -bool NO "$work/component.plist"
-pkgbuild --quiet --root "$pkgroot" --component-plist "$work/component.plist" \
+pkgbuild --quiet --compression latest --root "$pkgroot" --component-plist "$work/component.plist" \
   --identifier io.github.gloridust.inputmethod.ArchType.pkg --version "$VERSION" \
   --install-location "/Library/Input Methods" --scripts macos/pkg/scripts \
   "$work/ArchType-component.pkg"

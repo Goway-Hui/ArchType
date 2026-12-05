@@ -46,7 +46,7 @@ build_deb() { # <包名> <版本> <架构> <依赖> <简介> <详细说明>
     sed 's/^/ /' <<<"$body"
   } > "$stage/DEBIAN/control"
   local file="$OUT/${DEB_FILE:-${name}_${version}_${arch}.deb}"
-  dpkg-deb --build --root-owner-group -Zxz "$stage" "$file" >/dev/null
+  dpkg-deb --build --root-owner-group -Zxz -z9 "$stage" "$file" >/dev/null
   echo "$file"
 }
 

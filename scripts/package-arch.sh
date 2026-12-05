@@ -159,9 +159,14 @@ EOF
 INSTALL
 
 cd "$work"
+# 使用 zstd -19 多线程压缩（makepkg 默认 -3，体积多出约 10 MB；-19 解压速度与内存开销基本不变）
+cat > "$work/makepkg.conf" <<'MKCONF'
+source /etc/makepkg.conf
+COMPRESSZST=(zstd -c -T0 -19 -)
+MKCONF
 # 不安装依赖、不提权。CI 先装好依赖，再用普通用户执行这里。
 PKGDEST="$OUT" PKGEXT=.pkg.tar.zst BUILDDIR="$work" SRCDEST="$work" \
-  SRCPKGDEST="$work" LOGDEST="$work" makepkg --noconfirm --force --nosign
+  SRCPKGDEST="$work" LOGDEST="$work" makepkg --config "$work/makepkg.conf" --noconfirm --force --nosign
 file="$OUT/archtype-$VERSION-1-$(uname -m).pkg.tar.zst"
 [[ -s "$file" ]] || { echo "makepkg 没有生成 $file" >&2; exit 1; }
 printf '%s\n' "$file"

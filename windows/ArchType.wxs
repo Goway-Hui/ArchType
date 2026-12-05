@@ -15,7 +15,7 @@
            UpgradeCode="7C2B6D1E-9F4A-4C3B-8E21-5A6D7F0C9B12"
            Scope="perMachine" Compressed="yes">
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="已经装了更新的 ArchType。" />
-    <MediaTemplate EmbedCab="yes" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Icon Id="ArchTypeIcon" SourceFile="$(var.RepoDir)\icons\windows\archtype.ico" />
     <Property Id="ARPPRODUCTICON" Value="ArchTypeIcon" />
 

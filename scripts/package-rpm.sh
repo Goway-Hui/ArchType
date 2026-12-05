@@ -99,8 +99,9 @@ rm -rf "$src"
 {
   printf '%%global wt_version %s\n' "$VERSION"
   cat <<'SPEC'
-# 插件静态链接 Rust 核心，不单独出 debuginfo 包
+# 插件静态链接 Rust 核心，不单独出 debuginfo 包；使用 zstd -19 多线程压缩减小 RPM 体积
 %global debug_package %{nil}
+%global _binary_payload w19T0.zstdio
 
 Name:           archtype
 Version:        %{wt_version}
