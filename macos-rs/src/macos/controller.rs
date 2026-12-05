@@ -16,13 +16,13 @@ use objc2_foundation::{
 };
 use objc2_input_method_kit::IMKInputController;
 
-use archtype_core::session::{key_hints, Mode};
+use archtype_core::session::{key_hints, KeyAction, Mode};
 
 use crate::macos::app;
 use crate::macos::panel::CandidatePanel;
 use archtype_shell::config::{InitialMode, WindowMode};
 use archtype_shell::input::{make_key, Input};
-use archtype_shell::keys::{keysym, virtual_key, VoiceKey};
+use archtype_shell::keys::{keysym, modifier, virtual_key, Modifiers, VoiceKey};
 use archtype_shell::voice::{self, Voice};
 use archtype_shell::window_mode::WindowFocus;
 
@@ -47,6 +47,10 @@ struct Ivars {
     voice_panel: Cell<bool>,
     /// 最近一次轮询到的语音状态（按键取消、切走时判断要不要丢掉这次说话）
     voice_phase: Cell<i32>,
+    /// 自动配对发出的合成方向键计数（回流到 handleEvent 时直接放行，避免清掉配对栈或记进统计）
+    synthetic_arrows: Cell<u32>,
+    /// Shift 按住期间是否同时按了 Cmd / Ctrl / Option（如 Cmd+Shift+4），避免松开 Shift 误切中英文
+    shift_cancelled: Cell<bool>,
 }
 
 define_class!(
@@ -78,6 +82,8 @@ define_class!(
                 focus: RefCell::new(WindowFocus::new()),
                 voice_panel: Cell::new(false),
                 voice_phase: Cell::new(voice::VOICE_IDLE),
+                synthetic_arrows: Cell::new(0),
+                shift_cancelled: Cell::new(false),
             });
             unsafe {
                 msg_send![super(this), initWithServer: server, delegate: delegate, client: client]
@@ -175,9 +181,12 @@ define_class!(
                     .map(|voice| voice.text())
                     .unwrap_or_default();
                 self.show_voice_hint(&voice_hint("识别中…", "", &text));
-            } else if state == voice::VOICE_IDLE && self.ivars().voice_panel.get() {
-                self.ivars().voice_panel.set(false);
-                self.hide_panel();
+            } else if state == voice::VOICE_IDLE {
+                if self.ivars().voice_panel.get() {
+                    self.ivars().voice_panel.set(false);
+                    self.hide_panel();
+                }
+                self.stop_voice_timer();
             }
             if state == voice::VOICE_RESULT {
                 let text = self
@@ -192,18 +201,23 @@ define_class!(
                         insert_text(&client, &text);
                         app::start().stats().flush();
                     }
+                    if app::start().config().voice_copy {
+                        copy_to_pasteboard(&text);
+                    }
                 }
                 if let Some(voice) = self.ivars().voice.borrow().as_ref() {
                     voice.cancel();
                 }
                 self.ivars().voice_panel.set(false);
                 self.hide_panel();
+                self.stop_voice_timer();
             } else if state == voice::VOICE_ERROR {
                 if let Some(voice) = self.ivars().voice.borrow().as_ref() {
                     voice.cancel();
                 }
                 self.ivars().voice_panel.set(false);
                 self.hide_panel();
+                self.stop_voice_timer();
             }
         }
 
@@ -224,6 +238,7 @@ define_class!(
             super::external::clear_active(self.as_any());
             self.cancel_wake();
             self.cancel_voice_if_listening();
+            self.stop_voice_timer();
             self.flush(client);
             self.hide_panel();
             app::start().stats().flush();
@@ -340,11 +355,17 @@ define_class!(
             open_settings_app(None);
         }
 
-        /// 菜单「检查更新…」：问发布页有没有新版，有就下载 pkg 装上（只装给当前用户）。
+        /// 菜单「检查更新…」：优先打开设置窗口的「更新」页（不阻塞输入法主线程）；
+        /// 没有打包设置 app 时回退到后台线程检查与安装。
         #[unsafe(method(checkUpdate:))]
         fn check_update(&self, _sender: Option<&AnyObject>) {
+            if app::resource_dir().join("ArchType 设置.app").exists() {
+                open_settings_app(Some("update"));
+                return;
+            }
             let current = app::version();
-            let Some(latest) = archtype_shell::update::latest_version() else {
+            let beta = app::start().config().beta_updates;
+            let Some(latest) = archtype_shell::update::latest_version_for(beta) else {
                 show_message("检查更新", "连不上发布页，过一会儿再试。");
                 return;
             };
@@ -369,10 +390,11 @@ define_class!(
             let base = format!(
                 "https://github.com/Goway-Hui/ArchType/releases/download/v{latest}"
             );
-            match super::update::install(&latest, &base, &layout) {
-                Ok(()) => show_message("检查更新", "装好了。下次切到 ArchType 就是新版。"),
-                Err(error) => show_message("检查更新", &format!("没装好：{error}")),
-            }
+            std::thread::spawn(move || {
+                if let Err(error) = super::update::install(&latest, &base, &layout) {
+                    eprintln!("ArchType: 更新安装失败：{error}");
+                }
+            });
         }
 
         /// 菜单「自定义词…」：打开设置窗口的「自定义词」页（没有 custom.tsv 时由界面建）。
@@ -431,26 +453,61 @@ define_class!(
         /// 面板上点了一个候选（第几个，按显示的顺序）。
         #[unsafe(method(candidateClicked:))]
         fn candidate_clicked(&self, index: usize) {
+            let sensitive = secure_input();
+            let frame = {
+                let mut input = self.ivars().input.borrow_mut();
+                let Some(input) = input.as_mut() else {
+                    return;
+                };
+                let frame = input.select(index);
+                if let Some(emoji) = input.last_choice_emoji() {
+                    archtype_core::recent_emoji::remember(&emoji);
+                }
+                if let Some(text) = &frame.commit {
+                    app::start().stats().record_commit(
+                        text,
+                        input.commit_source(),
+                        &input.commit_scheme(),
+                        input.last_choice_index(),
+                        sensitive,
+                    );
+                }
+                frame
+            };
+            if let Some(client) = self.current_client() {
+                self.apply_frame(&frame, &client);
+            }
+            let active_ui = self
+                .ivars()
+                .input
+                .borrow()
+                .as_ref()
+                .map(|input| input.has_active_ui())
+                .unwrap_or(false);
+            if !active_ui {
+                self.ivars().voice_panel.set(false);
+                self.hide_panel();
+            }
+        }
+
+        /// 面板上点了翻页箭头（`delta < 0` 上一页，`delta > 0` 下一页）。
+        #[unsafe(method(candidatePage:))]
+        fn candidate_page(&self, delta: isize) {
+            let sym = if delta < 0 {
+                keysym::PAGE_UP
+            } else {
+                keysym::PAGE_DOWN
+            };
+            let key = make_key(sym, 0, false, None, None, 0, 0, false, monotonic_ms());
             let frame = {
                 let mut input = self.ivars().input.borrow_mut();
                 match input.as_mut() {
-                    Some(input) => input.select(index),
+                    Some(input) => input.key(&key),
                     None => return,
                 }
             };
             if let Some(client) = self.current_client() {
                 self.apply_frame(&frame, &client);
-            }
-            let composing = self
-                .ivars()
-                .input
-                .borrow()
-                .as_ref()
-                .map(|input| input.composing())
-                .unwrap_or(false);
-            if !composing {
-                self.ivars().voice_panel.set(false);
-                self.hide_panel();
             }
         }
 
@@ -680,6 +737,15 @@ impl Controller {
         }
     }
 
+    /// 停止并释放语音轮询定时器，打破 `NSTimer -> self` 强引用循环。
+    fn stop_voice_timer(&self) {
+        if let Some(old) = self.ivars().voice_timer.borrow_mut().take() {
+            unsafe {
+                let _: () = msg_send![&*old, invalidate];
+            }
+        }
+    }
+
     /// 语音状态轮询的定时器（50 毫秒一次，主线程 run loop）。
     fn ensure_voice_timer(&self) {
         let mut timer = self.ivars().voice_timer.borrow_mut();
@@ -785,6 +851,14 @@ impl Controller {
 
     fn handle_key_down(&self, event: &NSEvent, client: &AnyObject) -> Bool {
         let key_code = event.keyCode();
+        // 自动配对通过 CGEvent 注入的左/右方向键会回流到 IMK：直接放行给宿主移动光标，
+        // 避免清掉 Session::pairs 或被误记为物理按键统计
+        if (key_code == 0x7b || key_code == 0x7c) && self.ivars().synthetic_arrows.get() > 0 {
+            self.ivars()
+                .synthetic_arrows
+                .set(self.ivars().synthetic_arrows.get() - 1);
+            return Bool::NO;
+        }
         let sensitive = secure_input();
         if !event.isARepeat() {
             // 自动重复不算；密码框（安全输入）里的也不记
@@ -799,35 +873,73 @@ impl Controller {
             ignoring.as_deref(),
             flags,
         ) else {
-            // 翻不出来的键（F 键、别的键盘布局打出的非 ASCII 字符）：打字途中吃掉，
+            // 翻不出来的键（F 键、别的键盘布局打出的非 ASCII 字符）：有面板或正在拼字时吃掉，
             // 免得应用里的光标跑到别处
             let mut input = self.ivars().input.borrow_mut();
             if let Some(input) = input.as_mut() {
-                if input.composing() {
+                if input.has_active_ui() {
                     return Bool::YES;
                 }
             }
             return Bool::NO;
         };
 
+        // 匹配自定义快捷键：表情面板、切换中英文、进出互译模式
+        let (emoji_match, action) = {
+            let config = app::start().config();
+            if config.emoji_key.is_some_and(|s| s.matches(translated)) {
+                (true, KeyAction::None)
+            } else if config.toggle_key.is_some_and(|s| s.matches(translated)) {
+                (false, KeyAction::ToggleMode)
+            } else if config
+                .translate_mode_key
+                .is_some_and(|s| s.matches(translated))
+            {
+                (false, KeyAction::ToggleTranslate)
+            } else {
+                (false, KeyAction::None)
+            }
+        };
+
+        if emoji_match {
+            let frame = {
+                let mut input = self.ivars().input.borrow_mut();
+                let Some(input) = input.as_mut() else {
+                    return Bool::NO;
+                };
+                input.toggle_emoji_panel()
+            };
+            self.apply_frame(&frame, client);
+            return Bool::YES;
+        }
+
         let time_ms = monotonic_ms();
         let repeat = event.isARepeat();
-        let hints = if sensitive {
+        let (prev_char, next_char, has_surrounding) = if sensitive {
+            (None, None, false)
+        } else {
+            chars_around_caret(client)
+        };
+        let mut hints = if sensitive {
             key_hints::NO_LEARN | key_hints::NO_TRANSLATE
         } else {
             0
         };
-        let key = make_key(
+        if has_surrounding {
+            hints |= key_hints::SURROUNDING;
+        }
+        let mut key = make_key(
             translated.keysym,
             translated.modifiers.raw(),
             translated.release,
-            None,
-            None,
+            prev_char,
+            next_char,
             hints,
             key_code as u32,
             repeat,
             time_ms,
         );
+        key.action = action;
 
         let frame = {
             let mut input = self.ivars().input.borrow_mut();
@@ -857,10 +969,40 @@ impl Controller {
     /// 修饰键：Shift 单按切中英（会话按按住多久、有没有按别的键判断）。
     fn handle_flags_changed(&self, event: &NSEvent, client: &AnyObject) {
         let key_code = event.keyCode();
+        let raw_flags = event.modifierFlags().0 as u64;
+        let mods = Modifiers::from_cocoa(raw_flags);
+        let other_mod = mods.contains(Modifiers::CTRL)
+            || mods.contains(Modifiers::ALT)
+            || mods.contains(Modifiers::SUPER);
+
         if key_code != virtual_key::SHIFT_LEFT && key_code != virtual_key::SHIFT_RIGHT {
+            // Shift 按住期间又按了 Cmd/Ctrl/Option（例如 Cmd+Shift+4）：取消本次 Shift 切换
+            if mods.contains(Modifiers::SHIFT) {
+                self.ivars().shift_cancelled.set(true);
+            }
             return;
         }
-        let down = event.modifierFlags().contains(NSEventModifierFlags::Shift);
+        // 优先用设备位（NX_DEVICELSHIFTKEYMASK=0x02 / NX_DEVICERSHIFTKEYMASK=0x04）精确区分左右 Shift
+        const NX_DEVICELSHIFTKEYMASK: u64 = 0x0000_0002;
+        const NX_DEVICERSHIFTKEYMASK: u64 = 0x0000_0004;
+        let device_bits = raw_flags & (NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK);
+        let down = if device_bits != 0 {
+            if key_code == virtual_key::SHIFT_LEFT {
+                raw_flags & NX_DEVICELSHIFTKEYMASK != 0
+            } else {
+                raw_flags & NX_DEVICERSHIFTKEYMASK != 0
+            }
+        } else {
+            event.modifierFlags().contains(NSEventModifierFlags::Shift)
+        };
+        if down {
+            self.ivars().shift_cancelled.set(other_mod);
+            if other_mod {
+                return;
+            }
+        } else if other_mod || self.ivars().shift_cancelled.replace(false) {
+            return;
+        }
         let keysym = if key_code == virtual_key::SHIFT_LEFT {
             keysym::SHIFT_L
         } else {
@@ -874,7 +1016,7 @@ impl Controller {
         };
         let key = make_key(
             keysym,
-            0,
+            mods.raw() & !modifier::SHIFT,
             !down,
             None,
             None,
@@ -899,6 +1041,10 @@ impl Controller {
             insert_text(client, text);
         }
         if frame.cursor_delta != 0 {
+            let steps = frame.cursor_delta.unsigned_abs().min(8);
+            self.ivars()
+                .synthetic_arrows
+                .set(self.ivars().synthetic_arrows.get().saturating_add(steps));
             move_caret(frame.cursor_delta);
         }
         if frame.delete_next {
@@ -948,7 +1094,7 @@ impl Controller {
             let Some(input) = input.as_mut() else {
                 return;
             };
-            if !input.composing() {
+            if !input.has_active_ui() {
                 self.hide_panel();
                 return;
             }
@@ -1046,6 +1192,54 @@ fn insert_text(client: &AnyObject, text: &str) {
     unsafe {
         let _: () = msg_send![client, insertText: &*ns, replacementRange: range];
     }
+}
+
+/// 复制文本到系统剪贴板（`VoiceCopy=True`）。
+fn copy_to_pasteboard(text: &str) {
+    let pasteboard = NSPasteboard::generalPasteboard();
+    pasteboard.clearContents();
+    let ns = NSString::from_str(text);
+    let kind = unsafe { NSPasteboardTypeString };
+    let _ = pasteboard.setString_forType(&ns, kind);
+}
+
+/// 读取插入点前后的单个字符（供 AutoSpace、数字后标点与自动配对上下文判断）。
+fn chars_around_caret(client: &AnyObject) -> (Option<char>, Option<char>, bool) {
+    let responds_sel: bool = unsafe { msg_send![client, respondsToSelector: sel!(selectedRange)] };
+    let responds_sub: bool =
+        unsafe { msg_send![client, respondsToSelector: sel!(attributedSubstringFromRange:)] };
+    if !responds_sel || !responds_sub {
+        return (None, None, false);
+    }
+    let sel: NSRange = unsafe { msg_send![client, selectedRange] };
+    if sel.location == NSNotFound as usize {
+        return (None, None, false);
+    }
+    let read_char = |loc: usize, take_last: bool| -> Option<char> {
+        let len = if take_last { 2usize.min(loc) } else { 2usize };
+        let start = if take_last { loc - len } else { loc };
+        if len == 0 {
+            return None;
+        }
+        let range = NSRange::new(start, len);
+        let attr: Option<Retained<AnyObject>> =
+            unsafe { msg_send![client, attributedSubstringFromRange: range] };
+        let attr = attr?;
+        let text: Option<Retained<NSString>> = unsafe { msg_send![&*attr, string] };
+        let s = text?.to_string();
+        if take_last {
+            s.chars().next_back()
+        } else {
+            s.chars().next()
+        }
+    };
+    let prev = if sel.location > 0 {
+        read_char(sel.location, true)
+    } else {
+        None
+    };
+    let next = read_char(sel.location.saturating_add(sel.length), false);
+    (prev, next, true)
 }
 
 /// 系统现在是不是安全输入（密码框、终端的安全键盘输入）：统计和学习都不记。

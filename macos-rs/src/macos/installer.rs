@@ -22,6 +22,7 @@ unsafe extern "C" {
     fn CFStringGetCString(string: *const c_void, buffer: *mut i8, size: isize, encoding: u32)
         -> u8;
     fn CFBooleanGetValue(value: *const c_void) -> u8;
+    fn CFRetain(value: *const c_void) -> *const c_void;
     fn CFRelease(value: *const c_void);
 }
 
@@ -48,8 +49,19 @@ fn bundle_url() -> Option<*const c_void> {
     Some(&*url as *const objc2_foundation::NSURL as *const c_void)
 }
 
+/// 持有所有权的 `TISInputSourceRef`（释放时自动 `CFRelease`，避免 `CFArray` 释放后悬垂指针）。
+struct OwnedSource(*const c_void);
+
+impl Drop for OwnedSource {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
 /// 这个安装包登记过的输入源（includeAllInstalled：没打开的也要列出来）。
-fn sources() -> Vec<*const c_void> {
+fn sources() -> Vec<OwnedSource> {
     let mut out = Vec::new();
     let array = unsafe { TISCreateInputSourceList(std::ptr::null(), 1) };
     if array.is_null() {
@@ -64,7 +76,11 @@ fn sources() -> Vec<*const c_void> {
         if property_string(source, unsafe { kTISPropertyBundleID }).as_deref()
             == Some(bundle_id().as_str())
         {
-            out.push(source);
+            // CFArrayGetValueAtIndex 返回的是借用指针，释放 array 前必须先 CFRetain
+            let retained = unsafe { CFRetain(source) };
+            if !retained.is_null() {
+                out.push(OwnedSource(retained));
+            }
         }
     }
     unsafe { CFRelease(array) };
@@ -94,10 +110,10 @@ fn property_bool(source: *const c_void, key: *const c_void) -> bool {
     !value.is_null() && unsafe { CFBooleanGetValue(value) } != 0
 }
 
-fn mode_source() -> Option<*const c_void> {
+fn mode_source() -> Option<OwnedSource> {
     let wanted = mode_id();
     sources().into_iter().find(|source| {
-        property_string(*source, unsafe { kTISPropertyInputSourceID }).as_deref()
+        property_string(source.0, unsafe { kTISPropertyInputSourceID }).as_deref()
             == Some(wanted.as_str())
     })
 }
@@ -127,11 +143,11 @@ pub fn enable() -> bool {
         );
         return false;
     };
-    if property_bool(source, unsafe { kTISPropertyInputSourceIsEnabled }) {
+    if property_bool(source.0, unsafe { kTISPropertyInputSourceIsEnabled }) {
         println!("已经打开了");
         return true;
     }
-    let status = unsafe { TISEnableInputSource(source) };
+    let status = unsafe { TISEnableInputSource(source.0) };
     if status == NO_ERR {
         println!("已打开 {}", mode_id());
         true
@@ -147,7 +163,7 @@ pub fn select() -> bool {
         println!("没找到输入源 {}", mode_id());
         return false;
     };
-    let status = unsafe { TISSelectInputSource(source) };
+    let status = unsafe { TISSelectInputSource(source.0) };
     if status == NO_ERR {
         println!("已切到 ArchType");
         true
@@ -161,8 +177,8 @@ pub fn select() -> bool {
 pub fn disable() -> bool {
     let mut ok = true;
     for source in sources() {
-        if property_bool(source, unsafe { kTISPropertyInputSourceIsEnabled }) {
-            ok = unsafe { TISDisableInputSource(source) } == NO_ERR && ok;
+        if property_bool(source.0, unsafe { kTISPropertyInputSourceIsEnabled }) {
+            ok = unsafe { TISDisableInputSource(source.0) } == NO_ERR && ok;
         }
     }
     println!("{}", if ok { "已关闭" } else { "关闭失败" });

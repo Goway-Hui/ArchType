@@ -10,13 +10,14 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
     NSBackingStoreType, NSBezierPath, NSColor, NSEvent, NSFloatingWindowLevel, NSFont,
-    NSFontAttributeName, NSForegroundColorAttributeName, NSPanel, NSStringDrawing, NSView,
-    NSWindowStyleMask,
+    NSFontAttributeName, NSForegroundColorAttributeName, NSPanel, NSScreen, NSStringDrawing,
+    NSView, NSWindowStyleMask,
 };
 use objc2_foundation::{NSAttributedStringKey, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 use archtype_shell::panel::{
-    clicked_index, layout, Page, TextMeasurer, LABEL_SCALE, PADDING_X, PADDING_Y, RADIUS,
+    hit_test, label_for, layout, Hit, Page, TextMeasurer, LABEL_GAP, LABEL_SCALE, PADDING_X,
+    PADDING_Y, PILL_PAD_X, PILL_PAD_Y, RADIUS,
 };
 
 /// macOS 的文字测量（`NSString.sizeWithAttributes`）。
@@ -57,24 +58,35 @@ define_class!(
             draw_page(&page);
         }
 
-        /// 点候选：算出点的是第几个，交给控制器选。
+        /// 点候选或翻页按钮：算出命中项，交给控制器处理。
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: Option<&NSEvent>) {
             let Some(event) = event else {
                 return;
             };
             let point = self.convertPoint_fromView(event.locationInWindow(), None);
-            let index = {
+            let hit = {
                 let page = self.ivars().page.borrow();
-                clicked_index(&page, &MacMeasurer, point.x, point.y)
+                let laid = layout(&page, &MacMeasurer);
+                hit_test(&laid, point.x, point.y)
             };
-            let Some(index) = index else {
+            let Some(hit) = hit else {
                 return;
             };
             let target = self.ivars().target.get();
             if !target.is_null() {
                 unsafe {
-                    let _: () = msg_send![target, candidateClicked: index];
+                    match hit {
+                        Hit::Item(index) => {
+                            let _: () = msg_send![target, candidateClicked: index];
+                        }
+                        Hit::PrevPage => {
+                            let _: () = msg_send![target, candidatePage: -1isize];
+                        }
+                        Hit::NextPage => {
+                            let _: () = msg_send![target, candidatePage: 1isize];
+                        }
+                    }
                 }
             }
         }
@@ -179,13 +191,13 @@ fn draw_page(page: &Page) {
         );
     }
 
-    let item_height = page.font_size * 1.6 + PADDING_Y;
+    let pill_h = frame.line_height + PILL_PAD_Y * 2.0;
     for (i, text) in page.texts.iter().enumerate() {
         let (left, top) = frame.positions[i];
         let width = frame.widths[i];
         let row = NSRect::new(
-            NSPoint::new(left, top - PADDING_Y / 2.0),
-            NSSize::new(width + PADDING_X, item_height),
+            NSPoint::new(left - PILL_PAD_X, top - PILL_PAD_Y),
+            NSSize::new(width + PILL_PAD_X * 2.0, pill_h),
         );
         let selected = page.cursor == Some(i);
         if selected {
@@ -198,15 +210,14 @@ fn draw_page(page: &Page) {
             .fill();
         }
 
-        let number = format!("{}.", i + 1);
         let number_attrs = if selected {
             &highlight_label_attrs
         } else {
             &label_attrs
         };
-        let number_width = if page.labels {
+        let label_offset = if let Some(number) = label_for(page, i) {
             draw_aux(&number, NSPoint::new(left, top), number_attrs);
-            text_size(&number, number_attrs).width
+            text_size(&number, number_attrs).width + LABEL_GAP
         } else {
             0.0
         };
@@ -218,13 +229,7 @@ fn draw_page(page: &Page) {
         };
         let body = NSString::from_str(text);
         unsafe {
-            body.drawAtPoint_withAttributes(
-                NSPoint::new(
-                    left + number_width + if page.labels { 4.0 } else { 0.0 },
-                    top,
-                ),
-                Some(attrs),
-            );
+            body.drawAtPoint_withAttributes(NSPoint::new(left + label_offset, top), Some(attrs));
         }
 
         if let Some(comment) = page.comments.get(i) {
@@ -241,6 +246,16 @@ fn draw_page(page: &Page) {
                     comment_attrs,
                 );
             }
+        }
+    }
+
+    // 翻页箭头（‹ / ›）
+    for (glyph, rect) in [("‹", frame.prev_rect), ("›", frame.next_rect)] {
+        if let Some((rx, ry, rw, rh)) = rect {
+            let sz = text_size(glyph, &label_attrs);
+            let gx = rx + (rw - sz.width) / 2.0;
+            let gy = ry + (rh - sz.height) / 2.0;
+            draw_aux(glyph, NSPoint::new(gx, gy), &label_attrs);
         }
     }
 }
@@ -279,7 +294,7 @@ impl CandidatePanel {
         Self { window, view }
     }
 
-    /// 画这一页，放在光标下面（`caret` 是插入点矩形，屏幕坐标）。
+    /// 画这一页，放在光标下面（`caret` 是插入点矩形，屏幕坐标），按当前显示器 `visibleFrame` 防越界。
     pub fn show(&self, page: &Page, caret: NSRect) {
         if page.is_empty() {
             self.hide();
@@ -287,9 +302,28 @@ impl CandidatePanel {
         }
         self.view.set_page(page.clone());
         let size = self.view.page_size();
+        let visible = screen_visible_frame(caret.origin);
         let mut origin = NSPoint::new(caret.origin.x, caret.origin.y - size.height - 4.0);
-        // 屏幕底部放不下就画在光标上面
-        if origin.y < 0.0 {
+        if let Some(vf) = visible {
+            let min_y = vf.origin.y;
+            let max_y = vf.origin.y + vf.size.height;
+            let min_x = vf.origin.x;
+            let max_x = vf.origin.x + vf.size.width;
+            // 当前屏底部放不下就翻到光标上方
+            if origin.y < min_y {
+                origin.y = (caret.origin.y + caret.size.height + 4.0).min(max_y - size.height);
+            }
+            if origin.y < min_y {
+                origin.y = min_y;
+            }
+            // 横向夹在当前显示器可见范围内
+            if origin.x + size.width > max_x {
+                origin.x = (max_x - size.width).max(min_x);
+            }
+            if origin.x < min_x {
+                origin.x = min_x;
+            }
+        } else if origin.y < 0.0 {
             origin.y = caret.origin.y + caret.size.height + 4.0;
         }
         self.window.setContentSize(size);
@@ -305,4 +339,21 @@ impl CandidatePanel {
     pub fn hide(&self) {
         self.window.orderOut(None);
     }
+}
+
+fn screen_visible_frame(point: NSPoint) -> Option<NSRect> {
+    let mtm = MainThreadMarker::new()?;
+    let screens = NSScreen::screens(mtm);
+    for i in 0..screens.count() {
+        let screen = screens.objectAtIndex(i);
+        let frame = screen.frame();
+        if point.x >= frame.origin.x
+            && point.x <= frame.origin.x + frame.size.width
+            && point.y >= frame.origin.y
+            && point.y <= frame.origin.y + frame.size.height
+        {
+            return Some(screen.visibleFrame());
+        }
+    }
+    NSScreen::mainScreen(mtm).map(|s| s.visibleFrame())
 }

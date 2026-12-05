@@ -145,6 +145,14 @@ fn run_input_method() {
     let application = NSApplication::sharedApplication(mtm);
     let _ = application.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     install_signal_handlers();
+    // 独立守护线程监听 SIGTERM：即使本次会话从未开过语音定时器，安装升级 / 注销也能及时保存学习数据并退出
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if app::terminate_requested() {
+            app::shutdown();
+            std::process::exit(0);
+        }
+    });
     application.run();
     std::mem::forget(server);
 }
