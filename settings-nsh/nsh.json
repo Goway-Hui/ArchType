@@ -1,7 +1,7 @@
 {
   "name": "ArchType 设置",
   "id": "io.github.gowayhui.archtype.settings",
-  "version": "0.9.9",
+  "version": "0.9.10",
   "build": 1,
   "icon": "../icons/windows/archtype.png",
   "singleInstance": true,
