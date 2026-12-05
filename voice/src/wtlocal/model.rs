@@ -131,6 +131,9 @@ impl Model {
             .first()
             .copied()
             .unwrap_or(0);
+        if out == 0 {
+            bail!("模型输出维度为 0");
+        }
         let vocab: Vec<String> = std::fs::read_to_string(dir.join("dict.decoder.utf8.txt"))
             .context("词表不存在")?
             .lines()

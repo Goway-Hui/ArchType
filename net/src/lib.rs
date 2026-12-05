@@ -73,7 +73,7 @@ const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 pub fn latest_release_tag_with_beta(include_beta: bool) -> Option<String> {
     if include_beta {
         if let Ok(atom) = fetch("https://github.com/Goway-Hui/ArchType/releases.atom") {
-            if let Some(tag) = parse_first_atom_tag(&atom) {
+            if let Some(tag) = parse_latest_atom_tag(&atom) {
                 return Some(tag);
             }
         }
@@ -81,16 +81,156 @@ pub fn latest_release_tag_with_beta(include_beta: bool) -> Option<String> {
     latest_release_tag()
 }
 
-fn parse_first_atom_tag(atom: &str) -> Option<String> {
+/// 从 GitHub `releases.atom` 里挑版本号最大的应用发布标签（仅认 `v<数字>` 开头，
+/// 跳过 `nnlm-*`、`lm-*` 等数据资产发布标签）。
+fn parse_latest_atom_tag(atom: &str) -> Option<String> {
     let marker = "/releases/tag/";
-    let idx = atom.find(marker)?;
-    let rest = &atom[idx + marker.len()..];
-    let end = rest.find(['"', '\'', '<', ' ', '\n', '\r'])?;
-    let tag = rest[..end].trim().trim_start_matches('v');
-    if tag.is_empty() || !tag.chars().any(|c| c.is_ascii_digit()) {
+    let mut rest = atom;
+    let mut best: Option<String> = None;
+    while let Some(idx) = rest.find(marker) {
+        let after = &rest[idx + marker.len()..];
+        let Some(end) = after.find(['"', '\'', '<', ' ', '\n', '\r']) else {
+            break;
+        };
+        let raw = after[..end].trim();
+        if let Some(stripped) = raw.strip_prefix('v') {
+            if stripped.starts_with(|c: char| c.is_ascii_digit())
+                && parse_semver(stripped).is_some()
+                && best
+                    .as_deref()
+                    .is_none_or(|cur| is_newer_version(stripped, cur))
+            {
+                best = Some(stripped.to_string());
+            }
+        }
+        rest = &after[end..];
+    }
+    best
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrePart {
+    Num(u64),
+    Text(String),
+}
+
+impl Ord for PrePart {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (PrePart::Num(a), PrePart::Num(b)) => a.cmp(b),
+            (PrePart::Text(a), PrePart::Text(b)) => a.cmp(b),
+            // SemVer：数字标识排在字母标识前面（如 beta.1 < beta.rc）
+            (PrePart::Num(_), PrePart::Text(_)) => std::cmp::Ordering::Less,
+            (PrePart::Text(_), PrePart::Num(_)) => std::cmp::Ordering::Greater,
+        }
+    }
+}
+
+impl PartialOrd for PrePart {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedVersion {
+    nums: Vec<u64>,
+    /// `None` 表示正式版（高于同主版本号的任何预发布 / `~git` 快照版）。
+    prerelease: Option<Vec<PrePart>>,
+}
+
+impl Ord for ParsedVersion {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let max_len = self.nums.len().max(other.nums.len());
+        for i in 0..max_len {
+            let a = self.nums.get(i).copied().unwrap_or(0);
+            let b = other.nums.get(i).copied().unwrap_or(0);
+            match a.cmp(&b) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            }
+        }
+        match (&self.prerelease, &other.prerelease) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(a), Some(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for ParsedVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn tokenize_prerelease(pre: &str) -> Vec<PrePart> {
+    let mut parts = Vec::new();
+    let bytes = pre.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if let Ok(n) = pre[start..i].parse::<u64>() {
+                parts.push(PrePart::Num(n));
+            }
+        } else if bytes[i].is_ascii_alphabetic() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            parts.push(PrePart::Text(pre[start..i].to_ascii_lowercase()));
+        } else {
+            i += 1;
+        }
+    }
+    parts
+}
+
+fn parse_semver(text: &str) -> Option<ParsedVersion> {
+    let s = text.trim().trim_start_matches(['v', 'V']);
+    if s.is_empty() || s.eq_ignore_ascii_case("dev") {
         return None;
     }
-    Some(tag.to_string())
+    // 去掉 build metadata (+...)
+    let s = s.split('+').next().unwrap_or(s);
+    let split_at = s.find(['-', '~']);
+    let (core, pre) = match split_at {
+        Some(idx) => (&s[..idx], Some(&s[idx + 1..])),
+        None => (s, None),
+    };
+    if core.is_empty() {
+        return None;
+    }
+    let mut nums = Vec::new();
+    for seg in core.split('.') {
+        if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        nums.push(seg.parse::<u64>().ok()?);
+    }
+    if nums.is_empty() {
+        return None;
+    }
+    let prerelease = pre.map(tokenize_prerelease);
+    Some(ParsedVersion { nums, prerelease })
+}
+
+/// 统一的版本号比较：`latest` 是否严格新于 `current`。
+///
+/// - 两边均可带 `v` 前缀；
+/// - 正式版高于同主版本号的预发布版（`0.9.7 > 0.9.7-beta.1`）；
+/// - 预发布版按段比较数字（`0.9.7-beta.10 > 0.9.7-beta.2`、`0.9.7-rc.1 > 0.9.7-beta.9`）；
+/// - 任一侧为 `dev`、空串或非版本号（如 `nnlm-2026.12.01`）时返回 `false`。
+pub fn is_newer_version(latest: &str, current: &str) -> bool {
+    let (Some(latest), Some(current)) = (parse_semver(latest), parse_semver(current)) else {
+        return false;
+    };
+    latest > current
 }
 
 /// 最新发布版的版本号（不带 v），只用网页：`releases/latest` 会跳到 `/releases/tag/vX.Y.Z`。
@@ -191,5 +331,32 @@ mod tests {
     fn digest_accepts_binary_marker() {
         let sums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *pkg.deb\n";
         assert!(expected_digest(sums, "pkg.deb").is_some());
+    }
+
+    #[test]
+    fn semver_and_prerelease_comparison() {
+        assert!(is_newer_version("0.9.7", "0.9.6"));
+        assert!(is_newer_version("0.9.7-beta.1", "0.9.6"));
+        assert!(is_newer_version("0.9.7-beta.2", "0.9.7-beta.1"));
+        assert!(is_newer_version("0.9.7-beta.10", "0.9.7-beta.2"));
+        assert!(is_newer_version("0.9.7-rc.1", "0.9.7-beta.9"));
+        assert!(is_newer_version("0.9.7", "0.9.7-beta.1"));
+        assert!(is_newer_version("0.9.7", "0.9.7-beta1"));
+        assert!(is_newer_version("0.9.7", "0.9.7~git20261205.abcdef0"));
+        assert!(!is_newer_version("0.9.7-beta.1", "0.9.7"));
+        assert!(!is_newer_version("0.9.7", "0.9.7"));
+        assert!(!is_newer_version("0.9.7", "dev"));
+        assert!(!is_newer_version("nnlm-2026.12.01", "0.9.6"));
+    }
+
+    #[test]
+    fn atom_skips_data_tags_and_picks_highest_app_tag() {
+        let atom = r#"
+            <entry><link href="https://github.com/Goway-Hui/ArchType/releases/tag/nnlm-2026.12.05"/></entry>
+            <entry><link href="https://github.com/Goway-Hui/ArchType/releases/tag/lm-2026.12.04"/></entry>
+            <entry><link href="https://github.com/Goway-Hui/ArchType/releases/tag/v0.9.6"/></entry>
+            <entry><link href="https://github.com/Goway-Hui/ArchType/releases/tag/v0.9.7-beta.1"/></entry>
+        "#;
+        assert_eq!(parse_latest_atom_tag(atom).as_deref(), Some("0.9.7-beta.1"));
     }
 }

@@ -580,7 +580,8 @@ impl Worker {
                     .and_then(|()| WtLocalChannel::new(&self.dir).map_err(|e| e.to_string()));
                 match ready {
                     Ok(mut ch) => {
-                        ch.feed(&pending);
+                        // 即将立刻 finish() 定稿：直接 push 进缓冲，避免先跑一遍无用的 partial() 解码
+                        ch.push(&pending);
                         ch
                     }
                     Err(e) => {

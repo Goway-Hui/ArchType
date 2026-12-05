@@ -264,9 +264,17 @@ impl AsrChannel for ProcessChannel {
         if !replaced {
             argv.push(wav_path);
         }
+        struct TempGuard(std::path::PathBuf);
+        impl Drop for TempGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _wav_guard = TempGuard(path.clone());
+
         let (program, args) = argv.split_first()?;
         // 外部识别器可能卡住（等 stdin、模型加载死锁、网络挂起）：带超时等，超时就杀掉。
-        // 以前同步 output() 会把守护进程的主循环（热键、音频 drain）一起卡死
+        // 先用独立线程抽干 stdout/stderr 管道，避免子进程日志写满 64KB 缓冲后阻塞在 write(2) 导致假超时。
         let mut child = std::process::Command::new(program)
             .args(args)
             .stdin(std::process::Stdio::null())
@@ -274,31 +282,50 @@ impl AsrChannel for ProcessChannel {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .ok()?;
+        let stdout_handle = child.stdout.take().map(|mut r| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+                buf
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|mut r| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+                buf
+            })
+        });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(ASR_TIMEOUT_SECS);
-        loop {
+        let status = loop {
             match child.try_wait() {
-                Ok(Some(_)) => break,
+                Ok(Some(st)) => break Some(st),
                 Ok(None) if std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
                 _ => {
                     let _ = child.kill();
-                    break;
+                    let _ = child.wait();
+                    break None;
                 }
             }
-        }
-        let output = child.wait_with_output().ok();
-        let _ = std::fs::remove_file(&path);
-        let output = output?;
-        if !output.status.success() {
+        };
+        let stdout = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let stderr = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let status = status?;
+        if !status.success() {
             // 识别失败时留着音频：下一次 finish 还能再试，不会把话静默丢掉
             return None;
         }
         self.pcm.clear();
-        let mut text = clean_transcript(&String::from_utf8_lossy(&output.stdout));
+        let mut text = clean_transcript(&String::from_utf8_lossy(&stdout));
         if text.is_empty() {
             // 有些识别器把结果打到 stderr
-            text = clean_transcript(&String::from_utf8_lossy(&output.stderr));
+            text = clean_transcript(&String::from_utf8_lossy(&stderr));
         }
         if text.is_empty() {
             None

@@ -214,8 +214,6 @@ pub fn now_ms() -> u64 {
 
 /// 拼音引擎。
 pub struct Engine {
-    /// 原始词库（只读）。
-    base_lexicon: Arc<dyn Lexicon>,
     /// 基础词库 + 用户词的合并视图，束搜索实际用它。
     lexicon: Arc<UserLexicon>,
     /// 实际用的词级语言模型：通用模型，或者混上了领域模型（[`Engine::set_domain_lm`]）。
@@ -255,9 +253,8 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(lexicon: Arc<dyn Lexicon>, lm: Arc<dyn LanguageModel>) -> Self {
-        let merged = Arc::new(UserLexicon::new(lexicon.clone()));
+        let merged = Arc::new(UserLexicon::new(lexicon));
         Self {
-            base_lexicon: lexicon,
             lexicon: merged,
             general_lm: lm.clone(),
             lm,
@@ -820,7 +817,7 @@ impl Engine {
     /// 把模糊音索引先建好。模糊音打开或者兜底（默认开）都要用；不先建的话，第一次碰到
     /// 要查模糊音的输入时现建，会卡一下（55 万条约 0.2 秒）。载入词库的后台线程里调。
     pub fn prepare_fuzzy(&self) {
-        self.base_lexicon.prepare_fuzzy();
+        self.lexicon.prepare_fuzzy();
     }
 
     /// 模糊音关着时的兜底（见 [`EngineConfig::fuzzy_fallback`]），默认开。
@@ -1029,8 +1026,14 @@ impl Engine {
         &self.lexicon
     }
 
-    pub fn base_lexicon(&self) -> &Arc<dyn Lexicon> {
-        &self.base_lexicon
+    pub fn base_lexicon(&self) -> Arc<dyn Lexicon> {
+        self.lexicon.base()
+    }
+
+    /// 热替换基础词库（切雾凇 / 万象词库时无需重建 Engine 或重启输入法进程）。
+    pub fn set_base_lexicon(&self, lexicon: Arc<dyn Lexicon>) {
+        lexicon.prepare_fuzzy();
+        self.lexicon.set_base(lexicon);
     }
 
     /// 添加用户词（拼音可以是 ni hao / nihao / xi'an）。

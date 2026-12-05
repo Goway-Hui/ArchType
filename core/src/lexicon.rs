@@ -20,7 +20,7 @@ use anyhow::{anyhow, bail, Context, Result};
 
 use crate::lexstore::{rare_last, Arr, Blob, FpSet, IdTable, Postings, MAX_IDS};
 use crate::syllable::{Syllable, SyllableId, SyllableQuery};
-use crate::sync::write_lock;
+use crate::sync::{read_lock, write_lock};
 
 /// 词库快照的魔数与格式版本。格式一变就改版本号，旧快照自动失效。
 ///
@@ -1641,7 +1641,7 @@ impl UserWords {
 /// 拼音、词里带制表符或换行的存不进 TSV（读回来就错位了），不收进词典。
 /// 以前这样一个词会让整份用户词典重建失败、之后加的词全都不生效。
 fn storable(pinyin: &str, word: &str) -> bool {
-    !pinyin.contains(['\t', '\n']) && !word.contains(['\t', '\n'])
+    !pinyin.contains(['\t', '\n', '\r']) && !word.contains(['\t', '\n', '\r'])
 }
 
 /// 用户词库：在基础词库之上叠加用户自己添加的词。
@@ -1651,7 +1651,7 @@ fn storable(pinyin: &str, word: &str) -> bool {
 /// 已有的词只是频次变了（学过的词每上屏一次就来一回，在按键的线程上）就地改。
 /// 删词、改拼音才从头建。自定义词单独一份词典，换自定义词不用动用户词的。
 pub struct UserLexicon {
-    base: Arc<dyn Lexicon>,
+    base: RwLock<Arc<dyn Lexicon>>,
     user: RwLock<UserWords>,
     /// 自定义词（设置里添加的，存在 custom.tsv）：只读，整份替换，不写回用户词库。
     custom: RwLock<Vec<(String, String, f64)>>,
@@ -1669,7 +1669,14 @@ pub struct UserLexicon {
 pub fn user_dict_text(words: &[(String, String, f64)]) -> String {
     let mut out = String::from("# 用户词库\n");
     for (pinyin, word, freq) in words {
-        out.push_str(&format!("{}\t{}\t{}\n", pinyin, word, *freq as i64));
+        if !storable(pinyin, word) {
+            continue;
+        }
+        if *freq > 0.0 && *freq < 1.0 {
+            out.push_str(&format!("{}\t{}\t{}\n", pinyin, word, freq));
+        } else {
+            out.push_str(&format!("{}\t{}\t{}\n", pinyin, word, *freq as i64));
+        }
     }
     out
 }
@@ -1680,7 +1687,7 @@ pub const CUSTOM_WORD_FREQ: f64 = 5_000_000.0;
 impl UserLexicon {
     pub fn new(base: Arc<dyn Lexicon>) -> Self {
         Self {
-            base,
+            base: RwLock::new(base),
             user: RwLock::new(UserWords::default()),
             custom: RwLock::new(Vec::new()),
             codes: RwLock::new(Vec::new()),
@@ -1688,6 +1695,16 @@ impl UserLexicon {
             custom_lexicon: RwLock::new(MemoryLexicon::new()),
             rebuilds: AtomicUsize::new(0),
         }
+    }
+
+    /// 取得当前基础词库句柄（读锁仅包裹 Arc clone，不阻塞词库查找）。
+    pub fn base(&self) -> Arc<dyn Lexicon> {
+        read_lock(&self.base).clone()
+    }
+
+    /// 热替换基础词库（切雾凇 / 万象词库时原地生效，保留用户词与自定义词）。
+    pub fn set_base(&self, base: Arc<dyn Lexicon>) {
+        *write_lock(&self.base) = base;
     }
 
     /// 拼音、词能不能当用户词：都不能空，拼音要解析得出来。返回去掉首尾空白的拼音。
@@ -1985,26 +2002,26 @@ impl UserLexicon {
 
 impl Lexicon for UserLexicon {
     fn lookup(&self, query: &[SyllableQuery]) -> Vec<LexEntry> {
-        let mut result = self.base.lookup(query);
+        let mut result = self.base().lookup(query);
         result.extend(self.overlay_lookup(query, false));
         result
     }
 
     fn lookup_common(&self, query: &[SyllableQuery]) -> Vec<LexEntry> {
-        let mut result = self.base.lookup_common(query);
+        let mut result = self.base().lookup_common(query);
         result.extend(self.overlay_lookup(query, true));
         result
     }
 
     fn visit(&self, query: &[SyllableQuery], common: bool, f: &mut dyn FnMut(&str, f64)) {
-        self.base.visit(query, common, f);
+        self.base().visit(query, common, f);
         self.overlay_lookup(query, common)
             .iter()
             .for_each(|e| f(&e.word, e.freq));
     }
 
     fn has_longer(&self, query: &[SyllableQuery]) -> bool {
-        self.base.has_longer(query)
+        self.base().has_longer(query)
             || self
                 .user
                 .read()
@@ -2016,11 +2033,11 @@ impl Lexicon for UserLexicon {
     }
 
     fn prepare_fuzzy(&self) {
-        self.base.prepare_fuzzy();
+        self.base().prepare_fuzzy();
     }
 
     fn lookup_fuzzy(&self, query: &[SyllableQuery], groups: u32) -> Vec<LexEntry> {
-        let mut result = self.base.lookup_fuzzy(query, groups);
+        let mut result = self.base().lookup_fuzzy(query, groups);
         let (user, custom) = self.in_overlays(|lex| lex.lookup_fuzzy(query, groups));
         result.extend(user);
         result.extend(custom);
@@ -2029,12 +2046,12 @@ impl Lexicon for UserLexicon {
 
     fn total_freq(&self) -> f64 {
         let (user, custom) = self.in_overlays(|lex| lex.total_freq());
-        self.base.total_freq() + (user + custom)
+        self.base().total_freq() + (user + custom)
     }
 
     fn len(&self) -> usize {
         let (user, custom) = self.in_overlays(|lex| lex.len());
-        self.base.len() + user + custom
+        self.base().len() + user + custom
     }
 }
 
@@ -2508,7 +2525,8 @@ mod tests {
         ];
         let fuzzy = FuzzyLexicon::new(&user, crate::syllable::fuzzy::ALL, 1.0);
         let views: [&dyn Lexicon; 2] = [&user, &fuzzy];
-        for lex in views.into_iter().chain([user.base.as_ref()]) {
+        let base_ref = user.base();
+        for lex in views.into_iter().chain([base_ref.as_ref()]) {
             for query in &queries {
                 for common in [false, true] {
                     let mut seen = Vec::new();

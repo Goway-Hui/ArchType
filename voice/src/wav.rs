@@ -47,27 +47,39 @@ pub fn read_wav<P: AsRef<Path>>(path: P) -> Result<(u32, u16, Vec<i16>)> {
     let mut pos = 12;
     let mut rate = 0u32;
     let mut channels = 1u16;
+    let mut audio_format = 0u16;
+    let mut bits_per_sample = 0u16;
     let mut has_fmt = false;
     while pos + 8 <= buf.len() {
         let id = &buf[pos..pos + 4];
         let size = u32::from_le_bytes(buf[pos + 4..pos + 8].try_into().unwrap()) as usize;
         let body = pos + 8;
         if id == b"fmt " && body + 16 <= buf.len() {
+            audio_format = u16::from_le_bytes(buf[body..body + 2].try_into().unwrap());
             channels = u16::from_le_bytes(buf[body + 2..body + 4].try_into().unwrap());
             rate = u32::from_le_bytes(buf[body + 4..body + 8].try_into().unwrap());
+            bits_per_sample = u16::from_le_bytes(buf[body + 14..body + 16].try_into().unwrap());
             has_fmt = true;
         } else if id == b"data" {
             if !has_fmt || rate == 0 || channels == 0 {
                 bail!("WAV 的 fmt 段缺失或非法（采样率/声道为 0）");
             }
-            let end = (body + size).min(buf.len());
+            if audio_format != 1 || bits_per_sample != 16 {
+                bail!(
+                    "仅支持 16-bit PCM WAV（当前 format={audio_format}, bits={bits_per_sample}）"
+                );
+            }
+            let end = body.saturating_add(size).min(buf.len());
             let samples = buf[body..end]
                 .chunks_exact(2)
                 .map(|c| i16::from_le_bytes([c[0], c[1]]))
                 .collect();
             return Ok((rate, channels, samples));
         }
-        pos = body + size + (size & 1);
+        let Some(next) = body.checked_add(size).and_then(|p| p.checked_add(size & 1)) else {
+            break;
+        };
+        pos = next;
     }
     bail!("WAV 里没有 data 段")
 }

@@ -19,29 +19,7 @@ pub fn latest_version_for(beta: bool) -> Option<String> {
 
 /// `latest` 比 `current` 新吗。两边都可以带 v。不是版本号（dev、空）时不算新。
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    let Some(latest) = parse_version(latest) else {
-        return false;
-    };
-    let Some(current) = parse_version(current) else {
-        return false;
-    };
-    latest > current
-}
-
-fn parse_version(text: &str) -> Option<Vec<u64>> {
-    let text = text.trim().trim_start_matches('v');
-    if text.is_empty() || text == "dev" {
-        return None;
-    }
-    let mut parts = Vec::new();
-    for part in text.split('.') {
-        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
-        if digits.is_empty() {
-            return None;
-        }
-        parts.push(digits.parse().ok()?);
-    }
-    Some(parts)
+    archtype_net::is_newer_version(latest, current)
 }
 
 /// 下载一个发布资产并按 SHA256SUMS 校验，返回本地路径。安装动作由平台做。

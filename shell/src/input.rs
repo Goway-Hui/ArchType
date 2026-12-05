@@ -181,9 +181,9 @@ impl Input {
         }
     }
 
-    /// 双拼方案名（只有双拼时统计才记）。
+    /// 双拼方案名（只有中文双拼模式下统计才记）。
     pub fn commit_scheme(&self) -> String {
-        if self.config.shuangpin() {
+        if self.session.mode() == Mode::Chinese && !self.config.wubi() && self.config.shuangpin() {
             self.config.shuangpin_scheme.clone()
         } else {
             String::new()
@@ -244,9 +244,13 @@ impl Input {
     /// 存用户词库和输入习惯。输入法进程可能随时被杀，外壳在退出、切输入法时也调它。
     pub fn save(&mut self) {
         self.commits_since_save = 0;
-        let engine = self.engine();
-        let _ = engine.save_user_dict_async(self.layout.user_dict_path());
-        let _ = engine.save_history_async(self.layout.history_path());
+        if let Some(store) = self.shared_engine {
+            store.save_learning(&self.layout);
+        } else {
+            let engine = self.engine();
+            let _ = engine.save_user_dict_async(self.layout.user_dict_path());
+            let _ = engine.save_history_async(self.layout.history_path());
+        }
     }
 
     /// 等后台保存写完（退出前用）。

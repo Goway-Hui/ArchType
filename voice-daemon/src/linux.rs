@@ -31,24 +31,36 @@ pub fn run(opt: Options) -> Result<()> {
     let mut last_tick = Instant::now();
 
     loop {
-        while let Ok(msg) = key_rx.try_recv() {
-            let now = Instant::now();
-            match msg {
-                KeyMsg::Down => {
-                    let actions = session.on_key_down(now);
-                    log_actions(&actions);
-                    // 点按模式下第二次按下会返回 Stop（voice/src/hotkey.rs）：和 Up 分支一样收尾，
-                    // 否则这一轮录音永远不走 finish()，残留音频混进下一次
-                    if stops(&actions) {
-                        finish_and_reset(&mut session, &opt);
+        loop {
+            match key_rx.try_recv() {
+                Ok(msg) => {
+                    let now = Instant::now();
+                    match msg {
+                        KeyMsg::Down => {
+                            // 丢弃按下热键前积压在通道里的陈旧麦克风缓冲
+                            if !session.is_recording() {
+                                while audio_rx.try_recv().is_ok() {}
+                            }
+                            let actions = session.on_key_down(now);
+                            log_actions(&actions);
+                            // 点按模式下第二次按下会返回 Stop（voice/src/hotkey.rs）：和 Up 分支一样收尾，
+                            // 否则这一轮录音永远不走 finish()，残留音频混进下一次
+                            if stops(&actions) {
+                                finish_and_reset(&mut session, &opt);
+                            }
+                        }
+                        KeyMsg::Up => {
+                            let actions = session.on_key_up(now);
+                            log_actions(&actions);
+                            if stops(&actions) {
+                                finish_and_reset(&mut session, &opt);
+                            }
+                        }
                     }
                 }
-                KeyMsg::Up => {
-                    let actions = session.on_key_up(now);
-                    log_actions(&actions);
-                    if stops(&actions) {
-                        finish_and_reset(&mut session, &opt);
-                    }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    return Err(anyhow!("热键监听线程已退出"));
                 }
             }
         }
@@ -232,13 +244,16 @@ fn hotkey_init(name: &str) -> Result<(x11rb::rust_connection::RustConnection, u8
     // keysym -> keycode
     let setup = conn.setup();
     let min = setup.min_keycode;
-    let count = setup.max_keycode - min + 1;
+    let count = setup.max_keycode.saturating_sub(min).saturating_add(1);
     let mapping = conn.get_keyboard_mapping(min, count)?.reply()?;
     let per = mapping.keysyms_per_keycode as usize;
+    if per == 0 {
+        return Err(anyhow!("键盘映射为空（keysyms_per_keycode == 0）"));
+    }
     let mut keycode = None;
     for (i, chunk) in mapping.keysyms.chunks(per).enumerate() {
         if chunk.contains(&keysym) {
-            keycode = Some(min + i as u8);
+            keycode = Some(min.saturating_add(i as u8));
             break;
         }
     }
@@ -260,9 +275,18 @@ fn hotkey_init(name: &str) -> Result<(x11rb::rust_connection::RustConnection, u8
         .ok()
         .and_then(|cookie| cookie.reply().ok());
 
-    // 只抓这个键本身、锁定修饰（CapsLock/NumLock）组合，以及它作为 Mod1 按下的情况：
+    // 只抓这个键本身、锁定修饰（CapsLock/NumLock 及其组合），以及它作为 Mod1 按下的情况：
     // AnyModifier 会把 Ctrl+Alt_R、AltGr 组合字符一起抢走
-    for modifiers in [ModMask::from(0u16), ModMask::LOCK, ModMask::M2, ModMask::M1] {
+    for modifiers in [
+        ModMask::from(0u16),
+        ModMask::LOCK,
+        ModMask::M2,
+        ModMask::LOCK | ModMask::M2,
+        ModMask::M1,
+        ModMask::M1 | ModMask::LOCK,
+        ModMask::M1 | ModMask::M2,
+        ModMask::M1 | ModMask::LOCK | ModMask::M2,
+    ] {
         conn.grab_key(
             true,
             root,
@@ -270,7 +294,9 @@ fn hotkey_init(name: &str) -> Result<(x11rb::rust_connection::RustConnection, u8
             keycode,
             GrabMode::ASYNC,
             GrabMode::ASYNC,
-        )?;
+        )?
+        .check()
+        .with_context(|| format!("占用热键 keycode={keycode} 失败（可能已被其他程序占用）"))?;
     }
     conn.flush()?;
     println!("已占用 X11 键位 keycode={keycode} ");

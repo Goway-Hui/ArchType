@@ -93,7 +93,7 @@ impl WordLm {
             word_bytes.resize(start + usize::from(len[0]), 0);
             r.read_exact(&mut word_bytes[start..]).context("文件截断")?;
             let w = std::str::from_utf8(&word_bytes[start..]).context("词表不是 UTF-8")?;
-            if i == 1 && w.starts_with(datamark::KEY) {
+            if i == 1 && (w.starts_with(datamark::KEY) || w.starts_with(datamark::LEGACY_KEY)) {
                 // 版本标记：不当词查（下面建查找表时跳过它）
                 marker = DataMarker::parse(w);
             }
@@ -112,7 +112,10 @@ impl WordLm {
         for id in 0..n {
             let word = word_at(id);
             // 版本标记留在词表里（搭配的编号不变），但不进查找表
-            if id == 1 && word.starts_with(datamark::KEY.as_bytes()) {
+            if id == 1
+                && (word.starts_with(datamark::KEY.as_bytes())
+                    || word.starts_with(datamark::LEGACY_KEY.as_bytes()))
+            {
                 continue;
             }
             let mut slot = hash_bytes(word) as usize & (slot_count - 1);
@@ -132,6 +135,9 @@ impl WordLm {
         let scores = read_f32s(r, m)?;
         if starts.last().copied() != Some(m as u32) || starts.windows(2).any(|w| w[0] > w[1]) {
             bail!("二元组索引坏了");
+        }
+        if curs.iter().any(|&c| (c as usize) >= n) {
+            bail!("二元组目标词编号越界");
         }
         let mut rest = Vec::new();
         r.read_to_end(&mut rest)?;
@@ -360,7 +366,9 @@ pub fn set_data_marker(data: &[u8], marker: &DataMarker) -> Result<Vec<u8>> {
     if r.at != data.len() {
         bail!("文件末尾多了 {} 字节", data.len() - r.at);
     }
-    let has = n > 1 && words[1].starts_with(datamark::KEY.as_bytes());
+    let has = n > 1
+        && (words[1].starts_with(datamark::KEY.as_bytes())
+            || words[1].starts_with(datamark::LEGACY_KEY.as_bytes()));
 
     let mut out = Vec::with_capacity(data.len() + body.len() + 16);
     out.extend_from_slice(MAGIC);

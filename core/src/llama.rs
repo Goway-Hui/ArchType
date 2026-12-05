@@ -95,20 +95,33 @@ fn find_server(
 /// - macOS：`~/Library/Application Support/ArchType/llama/llama-server`
 /// - Windows：`%APPDATA%\ArchType\llama\llama-server.exe`
 pub fn downloaded_server() -> Option<PathBuf> {
+    let dir = downloaded_llama_dir()?;
+    let name = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+    let primary = dir.join(name);
+    if is_executable(&primary) {
+        return Some(primary);
+    }
+    let legacy = dir.join("llama-b12110").join(name);
+    if is_executable(&legacy) {
+        return Some(legacy);
+    }
+    Some(primary)
+}
+
+fn downloaded_llama_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         let home = PathBuf::from(std::env::var_os("HOME")?);
-        return Some(home.join("Library/Application Support/ArchType/llama/llama-server"));
+        return Some(home.join("Library/Application Support/ArchType/llama"));
     }
     #[cfg(target_os = "windows")]
     {
         let appdata = PathBuf::from(std::env::var_os("APPDATA")?);
-        return Some(
-            appdata
-                .join("ArchType")
-                .join("llama")
-                .join("llama-server.exe"),
-        );
+        return Some(appdata.join("ArchType").join("llama"));
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -116,7 +129,7 @@ pub fn downloaded_server() -> Option<PathBuf> {
             Some(dir) => PathBuf::from(dir),
             None => PathBuf::from(std::env::var_os("HOME")?).join(".local/share"),
         };
-        Some(data.join("archtype/llama/llama-server"))
+        Some(data.join("archtype/llama"))
     }
 }
 

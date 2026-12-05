@@ -124,7 +124,11 @@ impl Nnlm {
                 bail!("找不到唯一的权重 {pattern:?}（命中 {}）", hits.len());
             }
             let (got_shape, values) = tensors.remove(&hits[0]).unwrap();
-            if values.len() != shape.iter().product::<usize>() {
+            let expected = shape
+                .iter()
+                .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+                .context("权重形状溢出")?;
+            if values.len() != expected {
                 bail!("权重 {pattern:?} 形状 {got_shape:?}，期望 {shape:?}");
             }
             Ok(values)
@@ -815,17 +819,30 @@ impl<'a> Fb<'a> {
     /// 表的第 field 个字段的位置（没有这个字段返回 None）。
     fn field(&self, table: usize, field: usize) -> Result<Option<usize>> {
         let soff = self.u32(table)? as i32;
-        let vt = (table as i64 - soff as i64) as usize;
+        let vt = i64::try_from(table)
+            .ok()
+            .and_then(|t| t.checked_sub(i64::from(soff)))
+            .and_then(|v| usize::try_from(v).ok())
+            .context("FlatBuffers vtable 越界")?;
         let vt_len = u16_at(self.d, vt)? as usize;
-        let slot = 4 + 2 * field;
+        let slot = field
+            .checked_mul(2)
+            .and_then(|v| v.checked_add(4))
+            .context("FlatBuffers 字段槽位溢出")?;
         if slot + 2 > vt_len {
             return Ok(None);
         }
         let off = u16_at(self.d, vt + slot)? as usize;
-        Ok((off != 0).then_some(table + off))
+        if off == 0 {
+            return Ok(None);
+        }
+        Ok(Some(
+            table.checked_add(off).context("FlatBuffers 字段偏移溢出")?,
+        ))
     }
     fn deref(&self, at: usize) -> Result<usize> {
-        Ok(at + self.u32(at)? as usize)
+        let rel = self.u32(at)? as usize;
+        at.checked_add(rel).context("FlatBuffers 偏移溢出")
     }
     fn table_field(&self, table: usize, field: usize) -> Result<Option<usize>> {
         match self.field(table, field)? {
@@ -836,7 +853,10 @@ impl<'a> Fb<'a> {
     /// 向量：(元素起点, 长度)。
     fn vector(&self, table: usize, field: usize) -> Result<Option<(usize, usize)>> {
         match self.table_field(table, field)? {
-            Some(v) => Ok(Some((v + 4, self.u32(v)? as usize))),
+            Some(v) => {
+                let start = v.checked_add(4).context("FlatBuffers 向量偏移溢出")?;
+                Ok(Some((start, self.u32(v)? as usize)))
+            }
             None => Ok(None),
         }
     }
@@ -881,17 +901,26 @@ fn read_tflite_tensors(d: &[u8]) -> Result<HashMap<String, (Vec<usize>, Vec<f32>
         let name = match fb.table_field(t, 3)? {
             Some(s) => {
                 let n = fb.u32(s)? as usize;
-                String::from_utf8_lossy(d.get(s + 4..s + 4 + n).context("越界")?).into_owned()
+                let start = s.checked_add(4).context("越界")?;
+                let end = start.checked_add(n).context("越界")?;
+                String::from_utf8_lossy(d.get(start..end).context("越界")?).into_owned()
             }
             None => continue,
         };
         let shape = match fb.vector(t, 0)? {
-            Some((at, n)) => (0..n)
-                .map(|j| fb.u32(at + 4 * j).map(|v| v as usize))
-                .collect::<Result<Vec<_>>>()?,
+            Some((at, n)) => {
+                let bytes_len = n.checked_mul(4).context("张量形状越界")?;
+                let end = at.checked_add(bytes_len).context("张量形状越界")?;
+                let slice = d.get(at..end).context("张量形状越界")?;
+                slice
+                    .chunks_exact(4)
+                    .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+                    .collect()
+            }
             None => Vec::new(),
         };
-        let bytes = d.get(data_at..data_at + len).context("张量数据越界")?;
+        let data_end = data_at.checked_add(len).context("张量数据越界")?;
+        let bytes = d.get(data_at..data_end).context("张量数据越界")?;
         let values: Vec<f32> = bytes
             .chunks_exact(4)
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))

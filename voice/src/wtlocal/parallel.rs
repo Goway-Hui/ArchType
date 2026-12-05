@@ -69,16 +69,24 @@ impl Pool {
                 wake_workers: Condvar::new(),
                 wake_caller: Condvar::new(),
             });
-            // 后台常驻 max_workers - 1 个线程；调用线程本身充当 worker 0
+            // 后台常驻 max_workers - 1 个线程；调用线程本身充当 worker 0。
+            // 仅按实际成功拉起的线程数计入 max_workers，避免线程创建失败时 wait 永久死锁。
+            let mut active_workers = 1usize;
             for worker_id in 1..max_workers {
                 let shared = Arc::clone(&shared);
-                let _ = std::thread::Builder::new()
+                if std::thread::Builder::new()
                     .name(format!("archtype-asr-w{worker_id}"))
-                    .spawn(move || worker_loop(shared, worker_id));
+                    .spawn(move || worker_loop(shared, worker_id))
+                    .is_ok()
+                {
+                    active_workers += 1;
+                } else {
+                    break;
+                }
             }
             Pool {
                 run_lock: Mutex::new(()),
-                max_workers,
+                max_workers: active_workers,
                 shared,
             }
         })

@@ -64,6 +64,15 @@ impl Vad {
         self
     }
 
+    /// 重置一次录音的检测状态（供复用同一个 VoiceSession 录下一段）。
+    pub fn reset(&mut self) {
+        self.noise_floor = 1e-6;
+        self.left = 0;
+        self.score = 0;
+        self.speech = false;
+        self.frames = 0;
+    }
+
     pub fn is_speech(&self) -> bool {
         self.speech
     }

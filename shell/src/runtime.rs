@@ -2,15 +2,17 @@
 //!
 //! 平台外壳只提供资源目录和数据目录（`Layout`），其余逻辑 macOS 与 Windows 共用。
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use archtype_core::sync::mutex_lock;
 use archtype_core::translate::Translator;
+use archtype_core::{Lexicon, MemoryLexicon};
 
 use crate::config::Config;
-use crate::engine::{load_engine, EngineStore, Layout};
+use crate::engine::{load_engine_checked, EngineStore, Layout};
 use crate::stats::Stats;
 use crate::translate::{translate_config, TranslatorStore};
 
@@ -32,6 +34,10 @@ struct WatchState {
     config_stamp: Option<SystemTime>,
     custom_stamp: Option<SystemTime>,
     key_stamp: Option<SystemTime>,
+    lexicon_path: Option<PathBuf>,
+    lexicon_stamp: Option<SystemTime>,
+    nnlm_path: Option<PathBuf>,
+    nnlm_stamp: Option<SystemTime>,
     last_check: Option<Instant>,
 }
 
@@ -52,6 +58,10 @@ impl Runtime {
         let config_stamp = modified(&layout.config_path());
         let custom_stamp = modified(&layout.custom_words_path());
         let key_stamp = modified(&layout.support_dir.join("translate.key"));
+        let lexicon_path = layout.lexicon_path(&config);
+        let lexicon_stamp = lexicon_path.as_deref().and_then(modified);
+        let nnlm_path = layout.nnlm_path();
+        let nnlm_stamp = nnlm_path.as_deref().and_then(modified);
         let translator = TranslatorStore::new();
         translator
             .get()
@@ -75,6 +85,10 @@ impl Runtime {
                 config_stamp,
                 custom_stamp,
                 key_stamp,
+                lexicon_path,
+                lexicon_stamp,
+                nnlm_path,
+                nnlm_stamp,
                 last_check: None,
             }),
             engine: OnceLock::new(),
@@ -91,9 +105,13 @@ impl Runtime {
         }
         let layout = self.layout.clone();
         let config = self.config();
-        std::thread::spawn(move || match load_engine(&layout, &config) {
-            Ok(engine) => {
-                let _ = self.engine.set(EngineStore::new(engine));
+        std::thread::spawn(move || match load_engine_checked(&layout, &config) {
+            Ok(loaded) => {
+                let _ = self.engine.set(EngineStore::with_unread(
+                    loaded.engine,
+                    loaded.user_dict_unread,
+                    loaded.history_unread,
+                ));
             }
             Err(error) => {
                 eprintln!("ArchType: {error}");
@@ -154,12 +172,47 @@ impl Runtime {
         let key_path = self.layout.support_dir.join("translate.key");
         let conf_stamp = modified(&conf_path);
         let key_stamp = modified(&key_path);
-        if watch.config_stamp == conf_stamp && watch.key_stamp == key_stamp {
+        let conf_changed = watch.config_stamp != conf_stamp || watch.key_stamp != key_stamp;
+        if conf_changed {
+            watch.config_stamp = conf_stamp;
+            watch.key_stamp = key_stamp;
+        }
+
+        // 同时监测 NNLM 模型文件增删/替换（设置页导入/删除 nlrgpt2_nnlm.bin 不一定会改 archtype.conf）
+        let nnlm_now = self.layout.nnlm_path();
+        let nnlm_stamp = nnlm_now.as_deref().and_then(modified);
+        let nnlm_changed = watch.nnlm_path != nnlm_now || watch.nnlm_stamp != nnlm_stamp;
+        if nnlm_changed {
+            watch.nnlm_path = nnlm_now.clone();
+            watch.nnlm_stamp = nnlm_stamp;
+        }
+        drop(watch);
+
+        if nnlm_changed {
+            if let Some(store) = self.engine() {
+                std::thread::spawn(move || match nnlm_now {
+                    Some(path) => match store.get().load_nnlm(&path) {
+                        Ok(vocab) => {
+                            eprintln!(
+                                "ArchType: 热重载整句增强模型 {}（字表 {vocab}）",
+                                path.display()
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("ArchType: 热重载整句增强模型失败 {}：{e:#}", path.display());
+                        }
+                    },
+                    None => {
+                        store.get().set_nnlm(None);
+                        eprintln!("ArchType: 已卸载整句增强模型");
+                    }
+                });
+            }
+        }
+
+        if !conf_changed {
             return None;
         }
-        watch.config_stamp = conf_stamp;
-        watch.key_stamp = key_stamp;
-        drop(watch);
 
         let config = Config::load(&conf_path.to_string_lossy());
         self.translator
@@ -168,6 +221,35 @@ impl Runtime {
         self.stats().set_enabled(config.typing_stats);
         *mutex_lock(&self.config) = config.clone();
         self.config_generation.fetch_add(1, Ordering::AcqRel);
+
+        // 若主词库路径或文件时间戳变了（切雾凇/万象或覆盖词库），在后台线程热替换基础词库
+        let lex_now = self.layout.lexicon_path(&config);
+        let lex_stamp = lex_now.as_deref().and_then(modified);
+        let lex_changed = {
+            let mut watch = mutex_lock(&self.watch);
+            if watch.lexicon_path != lex_now || watch.lexicon_stamp != lex_stamp {
+                watch.lexicon_path = lex_now.clone();
+                watch.lexicon_stamp = lex_stamp;
+                true
+            } else {
+                false
+            }
+        };
+        if lex_changed {
+            if let (Some(store), Some(path)) = (self.engine(), lex_now) {
+                std::thread::spawn(move || match MemoryLexicon::from_tsv_path_cached(&path) {
+                    Ok(lex) => {
+                        let lex: Arc<dyn Lexicon> = Arc::new(lex);
+                        store.get().set_base_lexicon(lex);
+                        eprintln!("ArchType: 热重载词库 {}", path.display());
+                    }
+                    Err(e) => {
+                        eprintln!("ArchType: 热重载词库失败 {}：{e:#}", path.display());
+                    }
+                });
+            }
+        }
+
         Some(config)
     }
 
@@ -201,11 +283,9 @@ impl Runtime {
 
 /// 退出前把学习数据交出去（系统可能随时杀掉输入法进程）。
 pub fn shutdown(runtime: &Runtime) {
-    if let Some(engine) = runtime.engine() {
-        let engine = engine.get();
-        let _ = engine.save_user_dict_async(runtime.layout.user_dict_path());
-        let _ = engine.save_history_async(runtime.layout.history_path());
-        let _ = engine.save_wait(Some(Duration::from_secs(3)));
+    if let Some(store) = runtime.engine() {
+        store.save_learning(&runtime.layout);
+        let _ = store.get().save_wait(Some(Duration::from_secs(3)));
     }
     runtime.stats().flush();
     runtime.stats().wait(3000);

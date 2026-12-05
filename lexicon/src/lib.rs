@@ -135,13 +135,20 @@ pub fn sums_url(value: &serde_json::Value) -> Result<String, String> {
 /// 下载并安装万象词库，返回版本号。
 pub fn install_wanxiang(env: &impl Env) -> Result<String, String> {
     let release = fetch_release()?;
-    let (name, url) = latest_asset(&release)?;
+    install_wanxiang_from_release(env, &release)
+}
+
+fn install_wanxiang_from_release(
+    env: &impl Env,
+    release: &serde_json::Value,
+) -> Result<String, String> {
+    let (name, url) = latest_asset(release)?;
     println!("下载 {name}");
     let work = format!("{}/updates/lexicon", env.data_dir());
     let _ = std::fs::create_dir_all(&work);
     let path = format!("{work}/{name}");
     net::download(&url, &path)?;
-    let sums = net::fetch(&sums_url(&release)?)?;
+    let sums = net::fetch(&sums_url(release)?)?;
     let expected =
         net::expected_digest(&sums, &name).ok_or_else(|| format!("SHA256SUMS 里没有 {name}"))?;
     let actual = net::sha256(&path)?;
@@ -176,16 +183,49 @@ pub fn auto_update(env: &impl Env) -> Result<bool, String> {
     if version_key(&latest) <= version_key(&installed) {
         return Ok(false);
     }
-    install_wanxiang(env)?;
+    install_wanxiang_from_release(env, &release)?;
     Ok(true)
 }
 
-/// 列出 tar 成员（解包前校验用）。
+fn safe_tar_path(tarball: &str) -> String {
+    if tarball.starts_with('-') {
+        format!("./{tarball}")
+    } else {
+        tarball.to_string()
+    }
+}
+
+/// 列出 tar 成员并校验无符号链接/硬链接/特殊设备文件（解包前校验用）。
 fn tar_members(tarball: &str) -> Result<Vec<String>, String> {
+    let safe_path = safe_tar_path(tarball);
+    // 先用 -tvzf 检查条目类型：拒绝软链接(l)、硬链接(h)、设备节点等非普通文件
+    let mut vcmd = Command::new("tar");
+    archtype_net::hide_console(&mut vcmd);
+    let vout = vcmd
+        .args(["-tvzf", &safe_path])
+        .output()
+        .map_err(|error| format!("跑不了 tar：{error}"))?;
+    if !vout.status.success() {
+        return Err("读不了词库包".to_string());
+    }
+    for line in String::from_utf8_lossy(&vout.stdout).lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let kind = trimmed.as_bytes()[0];
+        // 允许普通文件('-')和根目录占位('d')；禁止符号链接('l')、硬链接('h')、设备/FIFO等
+        if kind != b'-' && kind != b'd' {
+            return Err(format!(
+                "词库包里包含不安全的链接或特殊文件（{trimmed}），不安装"
+            ));
+        }
+    }
+
     let mut cmd = Command::new("tar");
     archtype_net::hide_console(&mut cmd);
     let output = cmd
-        .args(["-tzf", tarball])
+        .args(["-tzf", &safe_path])
         .output()
         .map_err(|error| format!("跑不了 tar：{error}"))?;
     if !output.status.success() {
@@ -221,10 +261,11 @@ pub fn install_pack_with_min(
             return Err(format!("词库包里有不安全的文件 {name}，不安装"));
         }
     }
+    let safe_path = safe_tar_path(tarball);
     let mut cmd = Command::new("tar");
     archtype_net::hide_console(&mut cmd);
     let status = cmd
-        .args(["-xzf", tarball, "-C", &staging])
+        .args(["-xzf", &safe_path, "-C", &staging])
         .status()
         .map_err(|error| format!("跑不了 tar：{error}"))?;
     if !status.success() {
@@ -233,7 +274,12 @@ pub fn install_pack_with_min(
     }
     for entry in std::fs::read_dir(&staging).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
+        let ft = entry.file_type().map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
+        if ft.is_symlink() || !ft.is_file() {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!("词库包里有非法文件类型 {name}，不安装"));
+        }
         if !PACK_FILES.contains(&name.as_str()) {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(format!("词库包里有不认识的文件 {name}，不安装"));
@@ -297,7 +343,7 @@ pub fn use_lexicon(env: &impl Env, kind: &str) -> i32 {
             env.set("Lexicon", "");
         }
         "wanxiang" => {
-            if installed_version(env).is_empty() {
+            if pack_status(env).is_none() {
                 println!("还没装万象词库，先运行 --install-lexicon wanxiang");
                 return 1;
             }

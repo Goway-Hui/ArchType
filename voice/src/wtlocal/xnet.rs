@@ -67,7 +67,7 @@ fn chain(d: &[u8], p: usize) -> Option<HashMap<String, Rec>> {
         if ns > 4096 {
             return None;
         }
-        let sc = c.take(ns * 4)?;
+        let sc = c.take(ns.checked_mul(4)?)?;
         let scale = (quant != 0 && ns > 0).then(|| f32::from_le_bytes(sc[..4].try_into().unwrap()));
         let nz = c.u32()? as usize;
         c.take(nz)?;
@@ -79,7 +79,11 @@ fn chain(d: &[u8], p: usize) -> Option<HashMap<String, Rec>> {
             .map(|_| c.u32().map(|v| v as usize))
             .collect::<Option<Vec<_>>>()?;
         let len = c.u32()? as usize;
-        if len != dims.iter().product::<usize>() * es {
+        let expected = dims
+            .iter()
+            .try_fold(1usize, |acc, &d| acc.checked_mul(d))?
+            .checked_mul(es)?;
+        if len != expected {
             return None;
         }
         let off = c.p;

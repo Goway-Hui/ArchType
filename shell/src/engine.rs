@@ -3,12 +3,20 @@
 //! 平台无关：Linux 上也能编、能测（macOS 层把 NSBundle 里的资源目录传进来）。
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use archtype_core::lm::{load_lm, BigramLm, LanguageModel};
 use archtype_core::{Engine, Lexicon, MemoryLexicon};
 
 use crate::config::Config;
+
+struct EngineState {
+    engine: Engine,
+    user_dict_unread: AtomicBool,
+    history_unread: AtomicBool,
+}
 
 /// 进程里共用的一份引擎：外壳在启动时（后台线程）载入，之后所有输入框共用。
 ///
@@ -17,18 +25,78 @@ use crate::config::Config;
 /// 多线程宿主（Windows TSF 各线程）可以安全并发读写，不再需要 `&mut Engine`。
 #[derive(Clone, Copy)]
 pub struct EngineStore {
-    engine: &'static Engine,
+    state: &'static EngineState,
 }
 
 impl EngineStore {
     pub fn new(engine: Engine) -> Self {
+        Self::with_unread(engine, false, false)
+    }
+
+    pub fn with_unread(engine: Engine, user_dict_unread: bool, history_unread: bool) -> Self {
         Self {
-            engine: Box::leak(Box::new(engine)),
+            state: Box::leak(Box::new(EngineState {
+                engine,
+                user_dict_unread: AtomicBool::new(user_dict_unread),
+                history_unread: AtomicBool::new(history_unread),
+            })),
         }
     }
 
     pub fn get(&self) -> &'static Engine {
-        self.engine
+        &self.state.engine
+    }
+
+    /// 安全保存用户词库与输入习惯：若启动时原文件存在但读取失败，先备份为 `.bad-<时间戳>`
+    /// 再写入，避免静默覆盖丢失用户积累的自学词与习惯。
+    pub fn save_learning(&self, layout: &Layout) {
+        let user_path = layout.user_dict_path();
+        if self.state.user_dict_unread.load(Ordering::Acquire) {
+            if backup_corrupt_file(&user_path) {
+                self.state.user_dict_unread.store(false, Ordering::Release);
+            } else {
+                // 备份失败时宁可跳过覆盖，保住磁盘原文件
+                return;
+            }
+        }
+        let _ = self.state.engine.save_user_dict_async(user_path);
+
+        let history_path = layout.history_path();
+        if self.state.history_unread.load(Ordering::Acquire) {
+            if backup_corrupt_file(&history_path) {
+                self.state.history_unread.store(false, Ordering::Release);
+            } else {
+                return;
+            }
+        }
+        let _ = self.state.engine.save_history_async(history_path);
+    }
+}
+
+fn backup_corrupt_file(path: &std::path::Path) -> bool {
+    if !path.exists() {
+        return true;
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let backup = PathBuf::from(format!("{}.bad-{ts}", path.display()));
+    match std::fs::rename(path, &backup) {
+        Ok(()) => {
+            eprintln!(
+                "ArchType: 原文件读取失败，已备份到 {} 后再保存",
+                backup.display()
+            );
+            true
+        }
+        Err(e) => {
+            eprintln!(
+                "ArchType: 备份损坏文件 {} 失败：{e}，跳过覆盖",
+                path.display()
+            );
+            false
+        }
     }
 }
 
@@ -111,8 +179,21 @@ impl Layout {
             let link = self.support_dir.join("lexicon.tsv");
             match std::fs::read_link(&link) {
                 Ok(target) if target == bundled => Some(link),
-                _ => {
+                Ok(_) => {
                     let _ = std::fs::remove_file(&link);
+                    match std::os::unix::fs::symlink(&bundled, &link) {
+                        Ok(()) => Some(link),
+                        Err(_) => Some(bundled),
+                    }
+                }
+                Err(_) => {
+                    // 仅当路径不存在或是坏软链时才创建软链；绝不删除用户自己放在支持目录里的常规文件
+                    if let Ok(meta) = std::fs::symlink_metadata(&link) {
+                        if !meta.file_type().is_symlink() {
+                            return Some(bundled);
+                        }
+                        let _ = std::fs::remove_file(&link);
+                    }
                     match std::os::unix::fs::symlink(&bundled, &link) {
                         Ok(()) => Some(link),
                         Err(_) => Some(bundled),
@@ -133,11 +214,23 @@ impl Layout {
     }
 }
 
+/// 载入结果：除了引擎本身，还记录启动时 `user.tsv` / `history.tsv` 是否存在但读取失败。
+pub struct LoadedEngine {
+    pub engine: Engine,
+    pub user_dict_unread: bool,
+    pub history_unread: bool,
+}
+
 /// 载入引擎：词库、语言模型、英文词表、领域词级模型、整句增强模型、用户词库、输入习惯、自定义词。
 ///
 /// 返回的错误是一整句话，外壳记日志用。词库读不进来才算失败；用户词库、输入习惯、
 /// 自定义词缺失是正常的（第一次用还没有）。
 pub fn load_engine(layout: &Layout, config: &Config) -> Result<Engine, String> {
+    load_engine_checked(layout, config).map(|loaded| loaded.engine)
+}
+
+/// 同 [`load_engine`]，并回报用户词库 / 输入习惯是否读取失败（用于保护原文件不被空表覆盖）。
+pub fn load_engine_checked(layout: &Layout, config: &Config) -> Result<LoadedEngine, String> {
     let _ = layout.ensure_support_dir();
     let lexicon_path = layout
         .lexicon_path(config)
@@ -191,10 +284,39 @@ pub fn load_engine(layout: &Layout, config: &Config) -> Result<Engine, String> {
         }
     }
 
-    let _ = engine.load_user_dict(layout.user_dict_path());
-    let _ = engine.load_history(layout.history_path());
+    let user_path = layout.user_dict_path();
+    let user_dict_unread = match engine.load_user_dict(&user_path) {
+        Ok(_) => false,
+        Err(e) => {
+            if user_path.exists() {
+                eprintln!("ArchType: 读取用户词库失败 {}：{e:#}", user_path.display());
+                true
+            } else {
+                false
+            }
+        }
+    };
+    let history_path = layout.history_path();
+    let history_unread = match engine.load_history(&history_path) {
+        Ok(_) => false,
+        Err(e) => {
+            if history_path.exists() {
+                eprintln!(
+                    "ArchType: 读取输入习惯失败 {}：{e:#}",
+                    history_path.display()
+                );
+                true
+            } else {
+                false
+            }
+        }
+    };
     let _ = engine.load_custom_words(layout.custom_words_path());
-    Ok(engine)
+    Ok(LoadedEngine {
+        engine,
+        user_dict_unread,
+        history_unread,
+    })
 }
 
 /// 设置里管引擎的部分（模糊音、纠错、双拼、生僻字、繁体、五笔码表），和 Linux 的 applyCoreSettings 一样。

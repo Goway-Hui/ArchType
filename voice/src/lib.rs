@@ -108,8 +108,10 @@ impl VoiceSession {
             self.sink.apply(update);
         }
         self.typer.finish();
-        // 复位：守护进程复用同一个 VoiceSession 录下一段，不复位的话 done 永远为真
+        // 复位：守护进程复用同一个 VoiceSession 录下一段，不复位的话 done/VAD/last_partial 会串台
         self.typer.reset();
+        self.vad.reset();
+        self.last_partial.clear();
         results
     }
 }

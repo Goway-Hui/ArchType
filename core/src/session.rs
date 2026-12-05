@@ -898,7 +898,9 @@ impl<'e> Session<'e> {
             }
         }
         let surrounding = key.hints & key_hints::SURROUNDING != 0;
-        if key.prev_char.is_some() || surrounding {
+        // 互译模式下用户输入的原文攒在 translation.source 里而非应用文档里，
+        // 不能用应用里的 prev_char 覆盖 last_char（否则 3.14 会被误转成 3。14 并提前触发翻译）
+        if !self.translating() && (key.prev_char.is_some() || surrounding) {
             self.last_char = key.prev_char;
         }
         if surrounding {
@@ -1223,6 +1225,9 @@ impl<'e> Session<'e> {
             }
             keysym::BACKSPACE => {
                 self.translation.source.pop();
+                self.last_char = self.translation.source.chars().next_back();
+                let ctx = self.translation.source.clone();
+                self.set_context(&ctx);
                 self.source_changed(false);
                 Some(true)
             }

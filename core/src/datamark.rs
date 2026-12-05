@@ -165,7 +165,7 @@ fn wtlm_marker(head: &[u8]) -> Option<DataMarker> {
     let len1 = *head.get(at)? as usize;
     let word = head.get(at + 1..at + 1 + len1)?;
     let word = std::str::from_utf8(word).ok()?;
-    if !word.starts_with(KEY) {
+    if !word.starts_with(KEY) && !word.starts_with(LEGACY_KEY) {
         return None;
     }
     DataMarker::parse(word)
