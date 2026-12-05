@@ -1018,10 +1018,8 @@ jobs:
           cat > notes.md <<EOF
           ## 这一版要注意
 
-          - **全栈审计安全与稳定性加固**：核心语言模型（\`words.lm\` / \`nnlm.bin\`）与离线语音解析补齐边界与溢出校验，用户词库与学习历史支持加载失败自动备份（\`.bad-*\`）和多线程安全热重载；词库包解压前校验拒绝符号链接/设备文件，更新检查统一使用完整 SemVer 预发布比较并过滤数据 tag。
-          - **macOS 原生外壳修复与功能补齐**：修复 \`TISInputSourceRef\` UAF、\`NSTimer\` 循环引用与退出刷盘；恢复工具栏/表情/联想/翻译面板显示与点击，接入表情/切换/互译快捷键、光标周围上下文、\`VoiceCopy=True\` 剪贴板复制、翻页箭头与屏幕边界裁剪，并消除 \`Shift\` 组合键误切中英。
-          - **Windows、Linux 浮层与设置界面优化**：升级图形设置界面框架至 **NSH v0.8.1**，同时移除 Linux 安装包未使用的 WebKitGTK/GStreamer 运行时依赖；修复 Windows \`CanIncludeInClipboardHistory\` 误判导致的剪贴板丢失、\`Shift\` 组合键/重复键误切、MSI 同版本重装与 32/64 位 TSF 分类注册，以及 Linux GTK4 语音浮层点击穿透与帧回调空转。
-          - **开源合规与文档**：仓库根目录补齐 \`LICENSE-MIT\` / \`LICENSE-APACHE\` 并在 Windows MSI 中随包分发全部开源许可证与数据来源声明；修正官网安装命令与无障碍交互，以及全套安装/配置/移植文档中的过时条目。
+          - **更新页新增可视化下载进度条**：在「ArchType 设置 → 更新」的下载/校验/安装过程中展示实时进度条与百分比（支持浅色/深色主题，连接中与等待授权阶段展示滑动占位条），同时通过 HEAD 探测与 \`curl -D\` 响应头自动补齐文件总大小，即使走网页回退或 Windows MSI 更新也能立即显示准确进度与 MB 数。
+          - **CI 构建稳定性**：Windows CI 超时放宽至 60 分钟并启用 Rust 编译缓存，缩短发版构建时间。
 
           ## 安装（Windows、macOS、Ubuntu / Debian、deepin、Arch Linux、Fedora、NixOS）
 
