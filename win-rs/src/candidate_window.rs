@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use archtype_shell::panel::{
     hit_test, label_for, layout, Hit, Layout, Page, TextMeasurer, LABEL_GAP, LABEL_SCALE,
-    PADDING_X, PADDING_Y, PILL_PAD_X, PILL_PAD_Y, RADIUS,
+    NAV_BUTTON_W, PADDING_X, PADDING_Y, PILL_PAD_X, PILL_PAD_Y, RADIUS,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};

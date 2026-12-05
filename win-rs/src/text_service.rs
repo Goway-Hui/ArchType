@@ -847,20 +847,20 @@ impl KeySink {
 
         // Shift 单击/双击切换中英（无论中英文模式都要观察 Shift）
         if shift_keysym(vk).is_some() {
-            if down {
-                let other_mod = mods.contains(Modifiers::CTRL)
-                    || mods.contains(Modifiers::ALT)
-                    || mods.contains(Modifiers::SUPER);
+            let repeat = lparam.0 & (1 << 30) != 0;
+            let other_mod = mods.contains(Modifiers::CTRL)
+                || mods.contains(Modifiers::ALT)
+                || mods.contains(Modifiers::SUPER);
+            if !repeat {
                 self.state.shift_cancelled.set(other_mod);
+            } else if other_mod {
+                self.state.shift_cancelled.set(true);
             }
             return true;
         }
 
-        // 若 Shift 正在按住，按了其他未拦截的修饰键（如 Shift+Alt / Shift+Ctrl）须取消本次 Shift 切换
-        if down
-            && mods.contains(Modifiers::SHIFT)
-            && (mods.contains(Modifiers::CTRL) || mods.contains(Modifiers::ALT))
-        {
+        // Shift 按住期间按下任何其他键（如 Shift+Alt / Shift+Ctrl / 英文态 Shift+字母）须取消本次 Shift 切换
+        if mods.contains(Modifiers::SHIFT) {
             self.state.shift_cancelled.set(true);
         }
 
