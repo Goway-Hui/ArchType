@@ -3,7 +3,7 @@
 #
 #   scripts/package-settings-nsh.sh <版本> [输出目录]
 #
-# 需要 `nsh`（v0.7.1 及以上）和 GTK 4.14+ 的构建环境；
+# 需要 `nsh`（v0.8.1 及以上）和 GTK 4.14+ 的构建环境；
 # 产物是 runner + bundle + .desktop 的 tar.gz，解压到 /usr/lib/archtype/settings 即可用。
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -16,7 +16,7 @@ fi
 OUT=$(realpath -m "${2:-dist/pkg}")
 mkdir -p "$OUT"
 
-command -v nsh >/dev/null || { echo "需要 nsh 0.7.x（curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.7.1 sh）" >&2; exit 1; }
+command -v nsh >/dev/null || { echo "需要 nsh 0.8.x（curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.8.1 sh）" >&2; exit 1; }
 
 rm -rf settings-nsh/.nsh/out
 (cd settings-nsh && nsh package --target linux --app-version "$VERSION" -o .nsh/out >/dev/null)

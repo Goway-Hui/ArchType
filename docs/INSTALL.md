@@ -165,7 +165,7 @@ Arch 为 `/usr/lib/fcitx5`，Fedora / openSUSE 为 `/usr/lib64/fcitx5`。
 输入法注册文件、简繁映射表、自检工具（`archtype-check`、`archtype-show`）、`archtype-config` 命令行和第 2 节生成的
 `dist/data` 里的词库、英文词表、语言模型、五笔码表都由 `cmake --install` 装好（装在 `/usr/share/archtype/`），
 不用再往用户目录拷文件。图形设置界面是 NSH 的独立产物：需要 `nsh` 时先
-`curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.7.1 sh`，再
+`curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.8.1 sh`，再
 `scripts/package-settings-nsh.sh "$version" dist/pkg` 打出 tar.gz，解压到 `/usr/lib/archtype/settings/`
 并装好 `archtype-settings` 启动脚本（各发行版的包脚本会自动接上）；不装图形界面时用 `fcitx5-configtool` 添加输入法。以后更新数据：重新跑第 2 节的脚本，再 `sudo cmake --install build`。
 数据放在别处时加 `-DARCHTYPE_DATA_DIR=<目录>`。

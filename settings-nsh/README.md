@@ -52,7 +52,7 @@ nsh package --target linux   # 打包：目录 + tar.gz（runner、bundle、.des
 
 ## GTK 要求
 
-NSH 0.6 的 Linux runner 需要 **GTK 4.14+**：
+NSH 的 Linux runner 需要 **GTK 4.14+**：
 
 - 支持：Arch Linux、Fedora 40+、Ubuntu 24.04+、Debian 13+、deepin 25。
 
