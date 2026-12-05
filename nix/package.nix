@@ -14,9 +14,6 @@
   wrapGAppsHook4,
   gtk4,
   gtk4-layer-shell,
-  webkitgtk_6_0,
-  gst_all_1,
-  libsoup_3,
   gsettings-desktop-schemas,
   fcitx5,
   alsa-lib,
@@ -104,10 +101,6 @@ stdenv.mkDerivation {
     alsa-lib
     gtk4
     gtk4-layer-shell
-    webkitgtk_6_0
-    gst_all_1.gstreamer
-    gst_all_1.gst-plugins-base
-    libsoup_3
     gsettings-desktop-schemas
   ];
 
@@ -165,7 +158,7 @@ stdenv.mkDerivation {
     fi
     cat > "$out/bin/archtype-settings" <<EOF
 #!${stdenv.shell}
-export XDG_DATA_DIRS="${gtk4}/share:${gsettings-desktop-schemas}/share:${webkitgtk_6_0}/share:\$XDG_DATA_DIRS"
+export XDG_DATA_DIRS="$out/share:${gtk4}/share:${gsettings-desktop-schemas}/share:\$XDG_DATA_DIRS"
 exec "$out/lib/archtype/settings/$(basename "$runner")" "\$@"
 EOF
     chmod 755 "$out/bin/archtype-settings"

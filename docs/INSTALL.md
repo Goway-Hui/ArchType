@@ -137,7 +137,7 @@ scripts/make-wubi.sh "" dist/data
 安装好第 1 节依赖并准备数据后，用普通用户执行：
 
 ```bash
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' core/Cargo.toml)
+version=$(scripts/version.sh)
 scripts/package-arch.sh "$version" dist/pkg
 sudo pacman -U "dist/pkg/archtype-$version-1-$(uname -m).pkg.tar.zst"
 ```
@@ -151,7 +151,7 @@ sudo pacman -U "dist/pkg/archtype-$version-1-$(uname -m).pkg.tar.zst"
 其他发行版或不需要原生安装包时，在仓库根目录执行：
 
 ```bash
-cargo build --release --locked -p archtype-core
+cargo build --release --locked -p archtype-core -p archtype-config-cli
 cargo test --locked -p archtype-core
 ./scripts/abi-smoke.sh
 cmake -S fcitx5-addon -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
@@ -165,7 +165,7 @@ Arch 为 `/usr/lib/fcitx5`，Fedora / openSUSE 为 `/usr/lib64/fcitx5`。
 输入法注册文件、简繁映射表、自检工具（`archtype-check`、`archtype-show`）、`archtype-config` 命令行和第 2 节生成的
 `dist/data` 里的词库、英文词表、语言模型、五笔码表都由 `cmake --install` 装好（装在 `/usr/share/archtype/`），
 不用再往用户目录拷文件。图形设置界面是 NSH 的独立产物：需要 `nsh` 时先
-`curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.6.0 sh`，再
+`curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.7.1 sh`，再
 `scripts/package-settings-nsh.sh "$version" dist/pkg` 打出 tar.gz，解压到 `/usr/lib/archtype/settings/`
 并装好 `archtype-settings` 启动脚本（各发行版的包脚本会自动接上）；不装图形界面时用 `fcitx5-configtool` 添加输入法。以后更新数据：重新跑第 2 节的脚本，再 `sudo cmake --install build`。
 数据放在别处时加 `-DARCHTYPE_DATA_DIR=<目录>`。
@@ -174,13 +174,14 @@ Arch 为 `/usr/lib/fcitx5`，Fedora / openSUSE 为 `/usr/lib64/fcitx5`。
 
 需要可由包管理器卸载的包时，Debian / Ubuntu 可用
 `scripts/package-deb.sh engine "$version" dist/pkg`，Fedora 可用
-`scripts/package-rpm.sh "$version" dist/pkg`，其中 `version` 按上一节从 `core/Cargo.toml` 读取。
+`scripts/package-rpm.sh "$version" dist/pkg`，其中 `version` 用 `scripts/version.sh` 读取。
 Debian 打包还需要 `dpkg-dev`，Fedora 打包需要 `rpm-build`；两者都需要第 2 节的数据。
 
 只保留文字输入时，Rust 和 CMake 两侧一起关闭语音：
 
 ```bash
 cargo build --release --locked -p archtype-core --no-default-features
+cargo build --release --locked -p archtype-config-cli
 cmake -S fcitx5-addon -B build-text -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=/usr -DARCHTYPE_VOICE=OFF
 cmake --build build-text -j"$(nproc)"
@@ -333,9 +334,9 @@ curl -fsSL https://raw.githubusercontent.com/Goway-Hui/ArchType/pre-release/inst
 ```
 
 测完转正：把 pre-release 合进 main，运行 `gh release edit v<版本> --prerelease=false --latest`，
-再照下面一节手动更新 `release` 分支；这一版换了词库时，下载这一版 Release 里的 `archtype-data-rime-ice-*.tar.gz`，
-在本机运行 `GITHUB_REPOSITORY=Goway-Hui/ArchType GITHUB_REF_NAME=v<版本> GH_TOKEN=$(gh auth token) .github/scripts/nix-data-pr.sh <那个文件>`
-开 Nix 词库的 PR。
+再照下面一节手动更新 `release` 分支；这一版换了词库或设置包时，下载这一版 Release 里的 `archtype-data-rime-ice-*.tar.gz` 与两个架构的 `archtype-settings-nsh-*.tar.gz`，
+在本机运行 `GITHUB_REPOSITORY=Goway-Hui/ArchType GITHUB_REF_NAME=v<版本> GH_TOKEN=$(gh auth token) .github/scripts/nix-data-pr.sh <词库包> <x86_64 设置包> <aarch64 设置包>`
+开 Nix 跟版 PR。
 要改代码就打下一个版本号，别挪已经发出去的 tag。
 
 ### 维护：发版时的 Nix 相关步骤
@@ -345,7 +346,7 @@ curl -fsSL https://raw.githubusercontent.com/Goway-Hui/ArchType/pre-release/inst
   `git push --force origin v<版本>^{commit}:refs/heads/release`。
   想全自动，在仓库 Secrets 里加 `RELEASE_BRANCH_TOKEN`：细粒度 PAT，只给本仓库，权限 Contents 和 Workflows 读写。
 - 词库换了版本（rime-ice 更新，或 `scripts/make-data.sh` 的 REV 加一）时，新词库包要等发版后才有下载地址，
-  发布 job 会自动改好 `nix/package.nix` 里的 `dataVersion`、`url`、`hash`，推到 `bot/nix-data-<词库版本>` 分支并开 PR 到 main，
+  发布 job 会自动改好 `nix/package.nix` 里的 `dataVersion`/`settingsVersion`、`url`、`hash`，推到 `bot/nix-follow-<tag>` 分支并开 PR 到 main，
   合并就行。这要在仓库设置 Actions → General 里勾上「Allow GitHub Actions to create and approve pull requests」；
   没勾时退回开 issue，issue 里有开 PR 的链接。Actions 开的 PR 不会自动跑 CI，要跑就关掉再重新打开。
 
@@ -377,7 +378,7 @@ curl -fsSL https://raw.githubusercontent.com/Goway-Hui/ArchType/pre-release/inst
 
 - 下载 `ArchType-<版本>-macos.pkg` 双击安装：只装给当前用户，不要管理员密码；系统会问要不要打开这个没公证的安装包，
   到「系统设置 → 隐私与安全性」点「仍要打开」。
-- 或者解压 `ArchType-<版本>-macos.zip`，运行发布页里的 `install.sh`（或仓库里的 `macos/install.sh`）：
+- 或者解压 `ArchType-<版本>-macos.zip`，运行仓库里的 `macos/install.sh`：
   装到 `~/Library/Input Methods/`、去掉隔离标记，再 `--register` / `--enable` 登记并打开。
 
 设置界面是同一个跨平台 app（`ArchType 设置.app`，随输入法包一起安装）：菜单栏的输入法菜单「设置…」打开，

@@ -120,12 +120,9 @@ BuildRequires:  fcitx5-devel
 BuildRequires:  alsa-lib-devel
 BuildRequires:  gtk4-layer-shell-devel
 Requires:       fcitx5
-# 设置界面（NSH：GTK 4 + WebKitGTK 6.0 + GStreamer）：缺了的话应用菜单里点「ArchType 设置」没反应
+# 设置界面（NSH：仅链接 GTK 4）：缺了的话应用菜单里点「ArchType 设置」没反应
 Requires:       gtk4
 Requires:       gtk4-layer-shell
-Requires:       webkitgtk6.0
-Requires:       gstreamer1
-Requires:       gstreamer1-plugins-base
 # emoji 候选要彩色 emoji 字体才画得出来
 Recommends:     google-noto-color-emoji-fonts
 # 互译用 curl 发请求
@@ -184,9 +181,10 @@ install -Dm644 dist/data/WUBI-LICENSE $lic/LICENSE.rime-wubi
 # NSH 版设置界面（可选）：rpmbuild 带 --define "archtype_nsh_archive <tar.gz>" 时安装
 %if 0%{?archtype_nsh_archive:1}
 mkdir -p %{buildroot}%{_prefix}/lib/archtype/settings
-tar -xzf %{archtype_nsh_archive} -C %{buildroot}%{_prefix}/lib/archtype/settings --strip-components=1
+tar -xzf "%{archtype_nsh_archive}" -C %{buildroot}%{_prefix}/lib/archtype/settings --strip-components=1
 runner=$(find %{buildroot}%{_prefix}/lib/archtype/settings -maxdepth 1 -type f -perm -u+x | head -1)
-printf '#!/bin/sh\nexec %{_prefix}/lib/archtype/settings/%s "$@"\n' "$(basename "$runner")" > %{buildroot}%{_bindir}/archtype-settings
+[ -n "$runner" ] || { echo "NSH 设置产物里没有可执行文件" >&2; exit 1; }
+printf '#!/bin/sh\nexec "%{_prefix}/lib/archtype/settings/%s" "$@"\n' "$(basename "$runner")" > %{buildroot}%{_bindir}/archtype-settings
 chmod 755 %{buildroot}%{_bindir}/archtype-settings
 sed -i 's|^Exec=.*|Exec=archtype-settings|' %{buildroot}%{_datadir}/applications/io.github.GowayHui.ArchType.Config.desktop
 %endif

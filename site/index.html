@@ -9,7 +9,7 @@
   <meta property="og:type" content="website">
   <meta property="og:title" content="ArchType — 顺手、快速、本地优先的跨平台中文输入法">
   <meta property="og:description" content="在 Linux、macOS 与 Windows 上打字，像微信输入法一样顺手。Rust 核心毫秒级响应，支持整句神经网络重排、离线语音、13 语互译、全拼/双拼/五笔 86。">
-  <meta property="og:image" content="assets/images/candidates.png">
+  <meta property="og:image" content="https://goway-hui.github.io/ArchType/assets/images/candidates.png">
   <link rel="icon" type="image/svg+xml" href="assets/archtype.svg">
   <link rel="stylesheet" href="styles.css">
   <script>
@@ -86,7 +86,7 @@
           </a>
 
           <h1 class="hero-title">
-            在 Linux 与 macOS 上打字，<br>
+            在 Linux、macOS 与 Windows 上打字，<br>
             <span class="gradient-text">像微信输入法一样顺手</span>
           </h1>
 
@@ -155,12 +155,12 @@
             </div>
 
             <div class="demo-scenarios" role="tablist" aria-label="切换演示场景">
-              <button class="scenario-chip is-active" type="button" data-scenario="sentence">整句分段</button>
-              <button class="scenario-chip" type="button" data-scenario="typo">按错键纠错</button>
-              <button class="scenario-chip" type="button" data-scenario="mixed">全简拼混打</button>
-              <button class="scenario-chip" type="button" data-scenario="english">中英混打</button>
-              <button class="scenario-chip" type="button" data-scenario="emoji">表情推荐</button>
-              <button class="scenario-chip" type="button" data-scenario="calc">v 计算器</button>
+              <button class="scenario-chip is-active" type="button" role="tab" aria-selected="true" data-scenario="sentence">整句分段</button>
+              <button class="scenario-chip" type="button" role="tab" aria-selected="false" data-scenario="typo">按错键纠错</button>
+              <button class="scenario-chip" type="button" role="tab" aria-selected="false" data-scenario="mixed">全简拼混打</button>
+              <button class="scenario-chip" type="button" role="tab" aria-selected="false" data-scenario="english">中英混打</button>
+              <button class="scenario-chip" type="button" role="tab" aria-selected="false" data-scenario="emoji">表情推荐</button>
+              <button class="scenario-chip" type="button" role="tab" aria-selected="false" data-scenario="calc">v 计算器</button>
             </div>
           </div>
         </div>
@@ -454,7 +454,7 @@
               <div class="note-card">
                 <h4>自动完成 4 件事</h4>
                 <ul>
-                  <li>自动匹配系统发行版与架构（x86_64 / arm64），内置词库约 29 MB</li>
+                  <li>自动匹配系统发行版与架构（x86_64 / arm64），内置词库、模型与设置界面（约 55 MB）</li>
                   <li>通过系统包管理器（<code>apt</code> / <code>pacman</code> / <code>dnf</code>）安装及补齐 fcitx5 依赖</li>
                   <li>将 ArchType 加入 fcitx5 输入法列表并按需提示切换框架</li>
                   <li>之后再次运行同一命令即可完成平滑升级</li>
@@ -495,7 +495,7 @@
               </div>
               <div class="note-card">
                 <h4>或者使用 .zip 脚本安装</h4>
-                <p>不想用 <code>.pkg</code> 时，可下载同名 <code>.zip</code> 解压后运行随附的 <code>install.sh</code>，自动移除隔离标记并完成登记。</p>
+                <p>不想用 <code>.pkg</code> 时，可下载同名 <code>.zip</code> 解压后运行仓库里的 <code>macos/install.sh</code>，自动移除隔离标记并完成登记。</p>
                 <a class="text-link" href="https://github.com/Goway-Hui/ArchType/releases/latest" target="_blank" rel="noopener noreferrer">前往 Release 页面查看全部 macOS 资产 →</a>
               </div>
             </div>
@@ -530,7 +530,7 @@
                 <h4>常用命令行工具</h4>
                 <div class="code-block code-block-compact">
                   <pre><code id="cmd-win">archtype --settings   # 打开图形设置
-archtype --check      # 检查词库与注册状态</code></pre>
+archtype --selftest   # 检查词库与引擎自检</code></pre>
                   <button class="copy-btn" type="button" data-copy-target="cmd-win">复制</button>
                 </div>
               </div>

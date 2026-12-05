@@ -32,7 +32,7 @@ Rust 核心负责音节图、束搜索、词典/LM 打分和排序；C++ 只负�
 在仓库根目录构建并安装：
 
 ```bash
-cargo build --release --locked -p archtype-core
+cargo build --release --locked -p archtype-core -p archtype-config-cli
 cmake -S fcitx5-addon -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build --parallel "$(nproc)"
 sudo cmake --install build
@@ -112,8 +112,7 @@ bigram 格式（可选）：
 - 已在 Ubuntu 26.04 + fcitx5 5.1.19 上编译，按键行为用 `scripts/addon-test.sh` 测过；
   还没装进日常使用的 fcitx5 里实际打字。
 - fcitx5 5.1 的头文件要求 C++20（5.0 的也能用 C++20 编）。
-- 排序是骨架版：词典频次 + bigram + 覆盖率 + 线性特征；LTR（LightGBM）、
-  NNLM 重排、MixRank 只有 trait/钩子，没有真实模型。
+- 排序采用词典频次 + 词级语言模型 `words.lm` + 覆盖率 + 线性特征 + 字级神经网络 `nnlm.bin` 重排；非线性 MixRank 尚未独立实现。
 - 云候选没做。
 
 ## 配置

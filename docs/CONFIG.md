@@ -27,7 +27,7 @@ dbus-send --session --dest=org.fcitx.Fcitx5 /controller \
   org.fcitx.Fcitx.Controller1.ReloadAddonConfig string:archtype
 ```
 
-手动改 `archtype.conf` 也一样。（重启 fcitx5 也行，但 Chrome 这类程序要跟着重开，见[第 3 步](#第-3-步把-archtype-加进输入法列表)。）
+手动改 `archtype.conf` 也一样。（重启 fcitx5 也行，但 Chrome 这类程序要跟着重开，见 [README 第 3 步](../README.md#第-3-步把-archtype-加进输入法列表)。）
 
 ## 互译
 
@@ -94,8 +94,7 @@ dbus-send --session --dest=org.fcitx.Fcitx5 /controller \
 不想把字发出去，可以在「翻译」页的「翻译引擎」里选「本地翻译（离线）」（设置里默认就是它），用腾讯混元的翻译模型
 [HY-MT 1.5 1.8B](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF)（Q4_K_M，1.13 GB）在本机翻：
 
-- 模型点「下载」获取，放在 `~/.local/share/archtype/models/`（`TranslateLocalModel` 写了位置就下到那里），下载完校验 SHA256，断了再点会接着下（接着下时不用再确认许可）。两端一样。
-  命令行也行：`archtype-config --download-model`（加 `--accept-license` 跳过确认）。
+- 模型点「下载」获取，放在 `~/.local/share/archtype/models/`（`TranslateLocalModel` 写了位置就下到那里），下载完校验 SHA256，断了再点会接着下（接着下时不用再确认许可）。各端一致；Linux 命令行可用 `archtype-config --page translate` 直达该页。
 - 跑模型用 llama.cpp 的 `llama-server`，不用自己装：系统里没有时，下载模型会顺带从
   [llama.cpp 的发布页](https://github.com/ggml-org/llama.cpp/releases)下载官方程序（x86_64 约 22 MB、
   arm64 约 18 MB，MIT 许可，钉死一个版本并校验 SHA256），解到 `~/.local/share/archtype/llama/`，
@@ -328,8 +327,7 @@ macOS 上的设置在 `~/Library/Application Support/ArchType/archtype.conf`，*
   确认许可后模型（1.13 GB）下到数据目录的 `models/`（`TranslateLocalModel` 写了位置就下到那里），下完校验 SHA256，断了再点会接着下；好了那一行写「已就绪」。
   找不到 `llama-server` 时一起下载 llama.cpp 官方的 macOS 程序（和 Linux 同一个构建，Apple 芯片约 17 MB、Intel 约 12 MB，MIT 许可，钉死 SHA256），
   只解出 `llama-server` 和它的动态库到数据目录的 `llama/`，跑一次 `--version` 确认能用，不用 `brew install llama.cpp`。
-  官方程序要 macOS 13.3 以上，更老的系统要自己装 llama.cpp。
-  命令行也行：`"~/Library/Input Methods/ArchType.app/Contents/MacOS/ArchType" --download-model`（加 `--accept-license` 跳过确认）。
+  官方程序要 macOS 13.3 以上，更老的系统要自己装 llama.cpp（可通过 `ArchType --settings translate` 直达翻译设置页）。
   模型文件的位置（`TranslateLocalModel`）、llama-server 的位置、闲置几分钟释放、删除模型都在「更多选项」里。
   `TranslateLlamaServer` 留空时依次找数据目录的 `llama/llama-server`、`/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin`（输入法是系统启动的，
   `PATH` 里没有 Homebrew）。模型的许可和上面[本地模型](#本地模型离线)说的一样：不是开源协议，**不适用于欧盟、英国和韩国**。
@@ -338,9 +336,8 @@ macOS 上的设置在 `~/Library/Application Support/ArchType/archtype.conf`，*
     Mac 键盘没有菜单键，Linux 上的 `VoiceKey=Menu` 拷过来不起作用，设置里会标出来。
     右 Option 按下就开始听，Option+方向键这类组合会让麦克风亮一下就停；F8–F10 在笔记本上默认是媒体键，
     要在「系统设置 → 键盘」里打开「将 F1、F2 等键用作标准功能键」。
-  - 模型和 Linux 是同一个：设置窗口「语音」页点「下载」，从腾讯的服务器下载微信输入法的离线语音包（约 103 MB），
+  - 模型和 Linux 是同一个：设置窗口「语音」页点「下载」（或运行 `ArchType --settings voice` 直达该页），从腾讯的服务器下载微信输入法的离线语音包（约 103 MB），
     校验后解到数据目录的 `wtlocal/`（约 130 MB），断了再点会接着下。和这台电脑装没装微信输入法无关，ArchType 不分发它。
-    命令行：`ArchType --install-voice-model`（也接受下载好的 `.apk`）、`--remove-voice-model`。
   - 还没下载模型时按语音键不碰麦克风，第一次会直接打开设置窗口的「语音」页去下载。第一次说话时系统会问要不要允许 ArchType 使用麦克风
     （下载完模型时设置窗口会先问一次）；ArchType 更新后系统可能会再问一次。没允许时第一次按语音键会打开「语音」页，
     那里的「麦克风」一行有按钮直接打开系统设置的麦克风权限。在本机识别，录音不上传。

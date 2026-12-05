@@ -97,7 +97,7 @@
 
 - Linux x86_64 或 arm64（aarch64），输入法框架 **fcitx5 5.0 或更新**。Arch 的安装包只有 x86_64
 - macOS 12 以上，Apple 芯片或 Intel（安装包是通用二进制）
-- 有现成安装包的发行版：**Ubuntu 24.04 / 26.04、Debian 13、deepin 25**（deb）、**Arch Linux** 及 EndeavourOS / Garuda / CachyOS（pkg.tar.zst）、**Fedora**（[rpm](#fedora)）、**NixOS**（[flake](#nixos--nix)）。其他发行版请[从源码构建](docs/INSTALL.md)
+- 有现成安装包的发行版：**Ubuntu 24.04 / 26.04、Debian 13、deepin 25**（deb）、**Arch Linux** 及 EndeavourOS / Garuda / CachyOS（pkg.tar.zst）、**Fedora 43 / 44 / 45**（[rpm](#fedora)）、**NixOS**（[flake](#nixos--nix)）。其他发行版请[从源码构建](docs/INSTALL.md)
 - deepin 的安装包只有 x86_64
 - 「ArchType 设置」是 NSH 重写的界面，要求 GTK 4.14+（Arch、Fedora 40+、Ubuntu 24.04+、Debian 13+、deepin 25）。原来的 Python 界面只剩命令行部分（`archtype-config --setup` 等）
 
@@ -107,7 +107,7 @@
 装到 `~/Library/Input Methods`，只装给当前用户、不要管理员密码，装完自动登记并切到 ArchType。安装包没有 Apple
 开发者签名，第一次打开要去「系统设置 → 隐私与安全性」点「仍要打开」。
 
-不想用 pkg：下载同名 `.zip`，解压后运行发布页里的 `install.sh`（或仓库里的 `macos/install.sh`）装到同一个位置，
+不想用 pkg：下载同名 `.zip`，解压后运行仓库里的 `macos/install.sh` 装到同一个位置，
 它会去掉隔离标记并登记输入法。
 
 装完在菜单栏的输入法菜单里选「ArchType 拼音」，打 `nihao` 试试。设置界面「ArchType 设置」随包带着，
@@ -128,8 +128,8 @@ curl -fsSL https://raw.githubusercontent.com/Goway-Hui/ArchType/main/install.sh 
 
 它会：
 
-1. 下载和你系统对应的最新安装包（词库已经在包里，约 29 MB），按 `SHA256SUMS` 校验
-2. 用系统的包管理器（`apt-get`、`pacman`、`dnf`）装上，顺带装好 fcitx5 和设置界面要用的 GTK 4 / libadwaita。Arch 不会替你整机升级，提示依赖不满足时先 `sudo pacman -Syu`
+1. 下载和你系统对应的最新安装包（内置词库、模型与原生设置界面，约 55 MB），按 `SHA256SUMS` 校验
+2. 用系统的包管理器（`apt-get`、`pacman`、`dnf`）装上，顺带装好 fcitx5 和设置界面要用的 GTK 4。Arch 不会替你整机升级，提示依赖不满足时先 `sudo pacman -Syu`
 3. 输入法框架还不是 fcitx5（Ubuntu 默认是 IBus）时，问你要不要用 `im-config` 切过去（deepin 默认就是 fcitx5，不动）
 4. 把 ArchType 加进 fcitx5 的输入法列表；fcitx5 正在运行的话会先重启它一次（3、4 两步是 `archtype-config --setup` 做的，直接装包的话在「ArchType 设置」第一页点「一键设置」一样）
 5. GNOME 上软件源里有 Input Method Panel 扩展（Debian 13、Fedora 45 起）时，问你要不要装上并启用
@@ -390,8 +390,7 @@ vim.api.nvim_create_autocmd("InsertEnter", { callback = function() vim.fn.system
 按右 `Alt` 只会提示你去设置里下载，不会自己下载。同一页可以删掉模型（空出空间，语音输入随之关闭）。
 模型载入后常驻内存，约 150MB。
 
-不方便开设置界面（比如远程、NixOS 配置脚本）时用命令行：`archtype-config --install-voice-model` 下载并打开语音输入
-（也接受已经下载好的语音包路径），`archtype-config --remove-voice-model` 删掉并关闭。
+下载、校验、安装与删除离线语音模型都在 [ArchType 设置](#设置)的「语音」页完成（命令行可用 `archtype-config --page voice` 直达该页）。
 
 换语音键（右 Ctrl、菜单键、F8–F10）或者关掉语音，在 [ArchType 设置](#设置)的「语音」页里改。
 
@@ -537,7 +536,7 @@ ArchType 默认用自己的蓝色主题：选中的词是图标里的那种蓝�
 
 ### 更新
 
-用 deb 包装的会自动检查更新：切到 ArchType 时在后台查一下（最多一小时一次），
+用安装包（deb / rpm / Arch 包 / Windows MSI）装的会自动检查更新：切到 ArchType 时在后台查一下（最多一小时一次），
 有新版本就弹一条通知，点开进「ArchType 设置」的「更新」页，能看更新内容，点「下载并安装」，
 按系统提示授权就装好了（下载后会对照 `SHA256SUMS` 校验），最后点「重启输入法」生效。
 也可以重新运行[一行安装命令](#一行命令安装推荐)。
@@ -554,12 +553,12 @@ ArchType 默认用自己的蓝色主题：选中的词是图标里的那种蓝�
 | Linux 微信（沙箱版）里候选框变成灰框默认样式，不是 ArchType 主题 | Wayland 下微信通过 `QT_IM_MODULE=fcitx` 走 `fcitx5-qt` 客户端自绘候选框，而沙箱（如 `portable` / `bwrap`）隔离了 `XDG_CONFIG_HOME`，读不到宿主机 `~/.config/fcitx5/conf/classicui.conf` 导致回退到默认主题。将配置文件复制到微信沙箱配置目录后彻底退出再重开微信即可（以 `portable` 为例）：`mkdir -p ~/.local/share/WeChat_Data/.config/fcitx5/conf && cp ~/.config/fcitx5/conf/classicui.conf ~/.local/share/WeChat_Data/.config/fcitx5/conf/classicui.conf`（不要用软链接，沙箱内访问不到宿主机 `~/.config`；后续在设置里切换深浅主题或字号后重新复制一次即可） |
 | 能打，但候选很少、很多常用词没有 | 没找到词库，用的是演示词库。用安装包装的话重装一遍（安装包自带词库）；从源码装的先跑 `scripts/make-data.sh "" dist/data`，再 `sudo cmake --install build`（词库跟着一起装） |
 | 第一次切到 ArchType 时要等一两秒 | 正常：第一次要载入词库并生成快照，之后约 0.1 秒 |
-| 按右 Alt 提示「没有语音模型」 | 到 ArchType 设置的「语音」页点「下载」（或运行 `archtype-config --install-voice-model`） |
+| 按右 Alt 提示「没有语音模型」 | 到 ArchType 设置的「语音」页点「下载」（或运行 `archtype-config --page voice` 直达该页） |
 | 按右 Alt 提示「开不了麦克风」 | 在系统设置的「声音」里确认有输入设备；`arecord -l` 应该能列出麦克风 |
 | 按 Super + . 打不开表情面板 | 只在 ArchType 是当前输入法时有效；桌面或别的程序占了这个键的话，到设置里换成 Ctrl + ; |
 | emoji 显示成方块 | 缺彩色 emoji 字体：`sudo apt install fonts-noto-color-emoji` |
 | 按右 Alt 没反应 | 只在 ArchType 是当前输入法、没在打拼音时有效；有的键盘右边是 AltGr，到设置的「语音」页换个键 |
-| 应用菜单里没有「ArchType 设置」，或者打不开 | 缺 GTK 4 / libadwaita / WebKitGTK 6 的运行时库（设置界面是 NSH 的原生程序，不用 Python）：`sudo apt install libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4`；终端里运行 `archtype-settings` 能看到报错 |
+| 应用菜单里没有「ArchType 设置」，或者打不开 | 缺 GTK 4 运行时库（设置界面是 NSH 的原生程序，不用 Python）：`sudo apt install libgtk-4-1`；终端里运行 `archtype-settings` 能看到报错 |
 | 设置里改了，打字时没变化 | 看看是不是设了 `ARCHTYPE_*` 环境变量（`env \| grep ARCHTYPE`），它们优先于设置；fcitx5 没在运行时，设置会在它下次启动时生效 |
 | 想看日志 | `~/.local/state/archtype/archtype.log`，或者[导出日志](#出问题时导出日志) |
 | 怎么确认 fcitx5 在工作 | 运行 `fcitx5-diagnose`，它会列出缺的环境变量和前端 |
@@ -617,6 +616,8 @@ ARCHTYPE_VOICE_WAV=说的话.wav ARCHTYPE_VOICE_EXPECT=期望的字 scripts/addo
 | `lexicon/` | 万象词库包的下载、校验、安装与切换，命令行与 macOS 外壳共用 |
 | `macos-rs/` | macOS 输入法外壳（Rust：InputMethodKit 控制器、候选框、语音浮条、更新、TIS 登记） |
 | `macos/` | macOS 安装形态：`Info.plist`、pkg 脚本、`build.sh`（不含代码） |
+| `win-rs/` | Windows 输入法外壳（Rust：TSF COM DLL、Direct2D/DirectWrite 候选框、语言栏图标、注册与 `archtype.exe`） |
+| `windows/` | Windows MSI 安装包定义（WiX v5：`ArchType.wxs`） |
 | `icons/`、`themes/` | 图标（含 macOS 菜单栏的单色模板图）与 fcitx5 主题 |
 | `tools/` | 词库转换、评测用例生成 |
 | `docs/` | [引擎细节](docs/ENGINE.md)、[体验审查](docs/UX-AUDIT.md)、[接手指南](docs/HANDOFF.md)、[平台移植契约](docs/PORTING.md)、[语音](docs/VOICE.md)、[数据格式](docs/DATA.md) |
@@ -628,7 +629,7 @@ ARCHTYPE_VOICE_WAV=说的话.wav ARCHTYPE_VOICE_EXPECT=期望的字 scripts/addo
 - 从源码构建：[docs/INSTALL.md](docs/INSTALL.md)
 - 新平台外壳（键表、面板、运行时怎么接）：[docs/PORTING.md](docs/PORTING.md)
 - Windows 适配方案：[docs/plans/2026-11-22-windows-port.md](docs/plans/2026-11-22-windows-port.md)
-- 卸载：[docs/INSTALL.md](docs/INSTALL.md#卸载)
+- 卸载：[docs/INSTALL.md](docs/INSTALL.md#更新与卸载)
 - 目前做不到的：[docs/LIMITATIONS.md](docs/LIMITATIONS.md)
 
 ## 致谢

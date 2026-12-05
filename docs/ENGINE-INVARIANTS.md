@@ -119,7 +119,7 @@
 
 ## 5. 不变量检查
 
-`wowtype-eval --invariants`（`core/src/bin/common/invariants.rs`）把 `tools/eval/*.tsv` 里的每个输入**逐键**打一遍
+`archtype-eval --invariants`（`core/src/bin/common/invariants.rs`）把 `tools/eval/*.tsv` 里的每个输入**逐键**打一遍
 （`c`、`ce`、`ceh`……），每个前缀在几种条件下各查一次：没有上文；用例自带的上文；脚本里固定加的上文（「我本地」）；
 给了 `--nnlm` 时每种再带上神经语言模型查一次。双拼用例（`sp=`）不查。
 
@@ -144,13 +144,13 @@
 怎么跑：
 
 ```bash
-scripts/invariants.sh /usr/share/wowtype                                   # 和 CI 一样（不带模型）
-scripts/invariants.sh /usr/share/wowtype --nnlm /usr/share/wowtype/nnlm.bin # 带神经语言模型（慢一倍多）
-scripts/invariants.sh /usr/share/wowtype --inv-limit 0                      # 每条规则的违反全打出来
+scripts/invariants.sh /usr/share/archtype                                    # 和 CI 一样（不带模型）
+scripts/invariants.sh /usr/share/archtype --nnlm /usr/share/archtype/nnlm.bin # 带神经语言模型（慢一倍多）
+scripts/invariants.sh /usr/share/archtype --inv-limit 0                       # 每条规则的违反全打出来
 ```
 
 数据目录、模型所在目录不可写时脚本先复制到临时目录（载入时会在旁边写缓存）。逐键约 2.4 万个前缀，加上带上文的约 5 万次查询（带模型再翻一倍），
-不带模型约两分半，带模型约十分钟。CI 的「排序评测（真实词库）」任务在排序评测后面跑它（复用编好的 `wowtype-eval`）。
+不带模型约两分半，带模型约十分钟。CI 的「排序评测（真实词库）」任务在排序评测后面跑它（复用编好的 `archtype-eval`）。
 
 **一条都不许违反。** 确实是对的、只是规则太死的，写进 `tools/eval/invariants-allow.tsv`（规则、输入、上文、理由四列），
 不写理由不认；清单里的条目不再违反了，检查也会失败，提醒删掉。现在清单是空的。

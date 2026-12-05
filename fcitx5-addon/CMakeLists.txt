@@ -1,6 +1,17 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(archtype-fcitx5 VERSION 0.8.0 LANGUAGES CXX)
+# 默认从根 Cargo.toml 的 [workspace.package] 读取版本号，避免未传 -DARCHTYPE_VERSION 时版本号滞后
+set(_archtype_default_version "0.9.6")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml" _cargo_ver_lines
+         REGEX "^version = \"[0-9]+\\.[0-9]+\\.[0-9]+")
+    if(_cargo_ver_lines)
+        list(GET _cargo_ver_lines 0 _cargo_ver_line)
+        string(REGEX REPLACE "^version = \"([0-9]+\\.[0-9]+\\.[0-9]+).*$" "\\1"
+               _archtype_default_version "${_cargo_ver_line}")
+    endif()
+endif()
+project(archtype-fcitx5 VERSION ${_archtype_default_version} LANGUAGES CXX)
 
 # fcitx5 5.1 的头文件用到了 std::span、std::source_location
 set(CMAKE_CXX_STANDARD 20)

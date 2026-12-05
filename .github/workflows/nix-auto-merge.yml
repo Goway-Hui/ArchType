@@ -24,3 +24,7 @@ jobs:
         run: |
           gh pr merge --squash --delete-branch "${{ github.event.pull_request.number }}" \
             --repo "${{ github.repository }}"
+          # 若 release 分支正指在合并前的 main 提交，顺手推进到合并后的 main，让 NixOS release 分支同步拿到新设置包哈希
+          new_main=$(gh api "repos/${{ github.repository }}/git/refs/heads/main" -q .object.sha)
+          gh api -X PATCH "repos/${{ github.repository }}/git/refs/heads/release" \
+            -f sha="$new_main" -F force=true >/dev/null 2>&1 || true

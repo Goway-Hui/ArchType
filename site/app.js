@@ -205,7 +205,9 @@
   }
 
   document.querySelectorAll(".shot-card").forEach((card) => {
-    card.addEventListener("click", () => {
+    card.setAttribute("tabindex", "0");
+    card.setAttribute("role", "button");
+    const openCard = () => {
       const img = card.querySelector("img");
       const cap = card.querySelector("figcaption strong");
       if (!img || !lightbox || !lightboxImg) return;
@@ -214,6 +216,13 @@
       if (lightboxCap) lightboxCap.textContent = cap ? cap.textContent : img.alt;
       lightbox.hidden = false;
       document.body.style.overflow = "hidden";
+    };
+    card.addEventListener("click", openCard);
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openCard();
+      }
     });
   });
 

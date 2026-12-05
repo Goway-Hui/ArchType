@@ -139,7 +139,7 @@ install_nsh_settings() { # <root>
   [[ -n "$runner" ]] || { echo "NSH 设置产物里没有可执行文件" >&2; exit 1; }
   {
     echo '#!/bin/sh'
-    echo "exec /usr/lib/archtype/settings/$(basename "$runner") \"\$@\""
+    printf 'exec "/usr/lib/archtype/settings/%s" "$@"\n' "$(basename "$runner")"
   } > "$root/usr/bin/archtype-settings"
   chmod 755 "$root/usr/bin/archtype-settings"
   local desktop
@@ -245,9 +245,9 @@ EOF
   mkdir -p "$work/debian"
   printf 'Source: archtype\n\nPackage: archtype\nArchitecture: any\n' > "$work/debian/control"
   shlibs=$(cd "$work" && dpkg-shlibdeps -O "${elfs[@]}" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
-  # 设置界面（NSH：GTK 4 + WebKitGTK 6.0 + GStreamer）是硬依赖：缺了的话应用菜单里点
-  # 「ArchType 设置」没反应。命令行 archtype-config 是静态的 Rust 程序，只要 fcitx5。
-  depends="${shlibs:+$shlibs, }fcitx5, libgtk-4-1, libwebkitgtk-6.0-4, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0"
+  # 设置界面（NSH：仅链接 GTK 4，不依赖 WebKitGTK / GStreamer）是硬依赖：
+  # 缺了的话应用菜单里点「ArchType 设置」没反应。命令行 archtype-config 是静态的 Rust 程序，只要 fcitx5。
+  depends="${shlibs:+$shlibs, }fcitx5, libgtk-4-1"
   # 只有带语音浮条时才要这个库（Ubuntu 24.04 没有它，包里也没有浮条）
   if [[ -x "$work/build-voice/archtype-voice-overlay" ]]; then
     depends="$depends, libgtk4-layer-shell0"

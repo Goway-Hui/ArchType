@@ -141,8 +141,9 @@ usage() {
 默认下载、校验并安装匹配当前发行版的 ArchType 包。
 --print-plan  只显示发行版、包管理器和包名，不联网、不安装、不更改配置。
 
-支持 Ubuntu 24.04 / 26.04、Debian 13 及有明确兼容基线的衍生版、deepin 25、UOS V25，
-Arch Linux / EndeavourOS / Garuda / CachyOS，Fedora；预编译包有 x86_64，
+支持 macOS 12+（Apple 芯片 / Intel，自动下载 .pkg 装到 ~/Library/Input Methods）、
+Ubuntu 24.04 / 26.04、Debian 13 及有明确兼容基线的衍生版、deepin 25、UOS V25，
+Arch Linux / EndeavourOS / Garuda / CachyOS，Fedora 43 / 44 / 45；预编译包有 x86_64，
 UOS V25 用 deepin 25 的包（同一套 fcitx5 / deepin-im）。
 Ubuntu、Debian 的 deb 和 rpm 另有 arm64（aarch64）。
 Manjaro 请在本机用 scripts/package-arch.sh 构建；NixOS 使用 flake。
@@ -305,21 +306,21 @@ install_packages() {
       esac
       "${SUDO[@]}" apt-get update -qq || warn "apt-get update 失败，接着用现有的软件源列表安装"
       "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${paths[@]}" \
-        "${extra[@]}" libgtk-4-1 libwebkitgtk-6.0-4 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
+        "${extra[@]}" libgtk-4-1
       ;;
     pacman)
       # 不替用户 -Syu（整机升级该由用户自己决定）；-S 不带 y 不会造成部分升级。
       # 依赖装不上多半是软件源太旧：先 sudo pacman -Syu 再重跑。
       # curl | bash 时标准输入是脚本本身，pacman 的确认要从终端读。
       from_tty "${SUDO[@]}" pacman -S --needed "${yes[@]}" fcitx5 fcitx5-gtk fcitx5-qt \
-        fcitx5-configtool gtk4 webkitgtk-6.0 gstreamer gst-plugins-base ||
+        fcitx5-configtool gtk4 ||
         die "依赖装不上：先运行 sudo pacman -Syu 升级系统，再重新安装"
       from_tty "${SUDO[@]}" pacman -U "${yes[@]}" "${paths[@]}"
       ;;
     dnf)
       "${SUDO[@]}" dnf install -y "${paths[@]}" \
         fcitx5-configtool fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6 fcitx5-autostart \
-        gtk4 webkitgtk6.0 gstreamer1 gstreamer1-plugins-base
+        gtk4
       ;;
   esac
 }
@@ -404,7 +405,6 @@ main() {
     if [[ "$1" == 1 ]]; then
       local requested=${ARCHTYPE_VERSION:-<版本>}
       printf '系统：macOS %s\n仓库：%s\n包文件：ArchType-%s-macos.pkg\n' "$machine" "$REPO" "${requested#v}"
-      [[ -z "$MIRROR" ]] || printf 'GitHub 代理：%s\n' "$MIRROR"
       return
     fi
     [[ $EUID -ne 0 ]] || die "请直接用普通用户运行，不要加 sudo（ArchType 只装给当前用户）"
@@ -418,6 +418,7 @@ main() {
     package="ArchType-$version-macos.pkg"
     local work
     work=$(mktemp -d)
+    trap 'rm -rf "$work"' RETURN
     fetch_sums "$base" "$work/SHA256SUMS" ||
       die "下载 $base/SHA256SUMS 失败，请检查版本和网络；发布页：https://github.com/$REPO/releases"
     expected=$(manifest_hash "$package" "$work/SHA256SUMS") ||
@@ -429,7 +430,6 @@ main() {
 
     say "安装到 ~/Library/Input Methods（只装给当前用户）"
     installer -pkg "$work/$package" -target CurrentUserHomeDirectory
-    rm -rf "$work"
     # 安装包的 postinstall 会登记并打开输入法，失败了也不报错：这里再确认一次，没打开就说实话
     local bin="$HOME/Library/Input Methods/ArchType.app/Contents/MacOS/ArchType"
     if [[ -x "$bin" ]] && "$bin" --enable >/dev/null 2>&1; then

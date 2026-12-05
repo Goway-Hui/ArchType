@@ -1,7 +1,7 @@
 # 平台外壳的移植契约
 
 引擎、会话、候选、翻译、统计、语音都在 `core`（Rust），设置契约在 `spec/config.json`。
-一个新平台（现在是 macOS，计划中的 Windows）只需要实现**平台绑定**；其余逻辑在
+一个新平台（目前已有 macOS 与 Windows）只需要实现**平台绑定**；其余逻辑在
 `archtype-shell` 里，不按平台分叉。
 
 ## 分层
@@ -12,7 +12,7 @@ voice/           语音：热键状态机、采集、VAD、离线识别（core �
 net/ lexicon/    下载校验、万象词库包
 shell/           外壳共用：config、engine、input、keys、stats、translate、voice、update、panel、view、runtime
 macos-rs/        macOS 绑定（InputMethodKit）
-win-rs/（计划）  Windows 绑定（TSF）
+win-rs/          Windows 绑定（TSF + Direct2D/DirectWrite）
 ```
 
 平台外壳负责：
@@ -42,7 +42,7 @@ pub fn translate_key_down(...) -> Option<KeyInput>;
 pub struct VoiceKey { ... }  // parse(name) / is_modifier() / PRESETS
 ```
 
-`shell::keys` 按 `cfg(target_os)` 导出对应模块（现在 `macos`；Windows 加 `win`）。
+`shell::keys` 按 `cfg(target_os)` 导出对应模块（macOS 走 `macos`；Windows 走 `win`）。
 `keysym`、`Modifiers`、`Shortcut`、`voice_wave` 平台无关。
 
 ## 面板的接口

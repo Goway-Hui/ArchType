@@ -198,7 +198,7 @@ run > "$work/output" 2>&1 || fail "apt install: $(cat "$work/output")"
 assert_log 'apt-get update -qq'
 assert_log 'apt-get install -y'
 assert_log 'fcitx5-config-qt fcitx5-frontend-all im-config'
-assert_log 'libgtk-4-1 libwebkitgtk-6.0-4 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0'
+assert_log 'libgtk-4-1'
 assert_log 'archtype_0.3.8_ubuntu24.04_amd64.deb'
 assert_log 'archtype-data-rime-ice_20260101_all.deb'
 assert_log 'archtype-config --setup --yes --no-im-config --no-restart'
@@ -273,7 +273,7 @@ asset archtype-data-rime-ice_20260101_all.deb
 run > "$work/output" 2>&1 || fail "pacman install: $(cat "$work/output")"
 assert_log 'pacman -S --needed --noconfirm'
 if grep -q 'pacman -Syu' "$work/commands"; then fail 'installer ran a full system upgrade'; fi
-assert_log 'gtk4 webkitgtk-6.0 gstreamer'
+assert_log 'fcitx5-configtool gtk4'
 assert_log 'pacman -U --noconfirm'
 if grep -q 'archtype-data-rime-ice' "$work/fetches"; then fail 'Arch fetched a Debian data package'; fi
 pass 'Pacman installs settings dependencies and local package without -Syu'
