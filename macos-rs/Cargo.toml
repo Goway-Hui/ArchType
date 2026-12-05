@@ -1,6 +1,6 @@
 [package]
 name = "archtype-macos"
-version = "0.9.10"
+version = "0.9.11"
 edition = "2021"
 publish = false
 description = "ArchType 的 macOS 输入法外壳：IMKServer + IMKInputController（objc2），引擎、会话、设置都在 Rust 里"

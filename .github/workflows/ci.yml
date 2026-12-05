@@ -1018,7 +1018,8 @@ jobs:
           cat > notes.md <<EOF
           ## 这一版要注意
 
-          - **修复 Linux 语音浮条粉白配色与升级自动重启**：修正 Wayland/GTK4 与 GNOME Shell 语音浮条读取 \`state.json\` 的路径为 \`$XDG_STATE_HOME/archtype/state.json\`（与设置界面对齐），切换「蓝白 / 粉白」后浮条话筒、声波与边框实时变色；同时在设置界面点击「重启输入法」或更新完成后自动重启常驻的 \`archtype-voice-overlay\` 进程，避免升级后仍驻留旧版二进制。
+          - **大幅瘦身安装包与数据体积（整体减小约 40%）**：词级语言模型 \`words.lm\` 升级为 WTLM v2 量化紧凑格式（\`uleb128\` 差分索引 + 定点量化，原始体积 36.67 MB → 14.88 MB、压缩后省约 10 MB，11 组真实排序评测与全部不变量零回归且 100% 兼容旧版 v1）；词库 \`lexicon.tsv\` 改用 \`compact-v1\` 无损紧凑文本格式（单字默认拼音省略 + 按词前缀排序，原始体积 27.45 MB → 15.33 MB、压缩后省约 3.6 MB）；同时提升 Arch / Debian / RPM / Windows / macOS 各平台压缩等级并补齐 Release LTO 与符号裁剪。
+          - **修复设置界面粉白配色即时刷新**：修正设置界面按钮、徽章、步进器、进度条与热力键帽的细粒度响应式更新，切换「蓝白 / 粉白」配色时页面内所有控件立即同步变色。
 
           ## 安装（Windows、macOS、Ubuntu / Debian、deepin、Arch Linux、Fedora、NixOS）
 
