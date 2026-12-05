@@ -69,19 +69,37 @@ fn is_han(c: char) -> bool {
 fn load_dict(lexicon: &str, s2t: Option<&str>) -> Dict {
     let text = std::fs::read_to_string(lexicon).unwrap_or_else(|e| fail(&format!("{e}")));
     let mut freq: HashMap<String, f64> = HashMap::new();
+    let mut default_freq: Option<f64> = None;
     for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("# archtype-lexicon:") {
+            for tok in rest.split_whitespace() {
+                if let Some(val) = tok.strip_prefix("default-freq=") {
+                    if let Ok(f) = val.parse::<f64>() {
+                        default_freq = Some(f);
+                    }
+                }
+            }
+            continue;
+        }
         if line.starts_with('#') {
             continue;
         }
         let mut cols = line.split('\t');
-        let (_, Some(word), Some(f)) = (cols.next(), cols.next(), cols.next()) else {
+        let (_, Some(word), col3) = (cols.next(), cols.next(), cols.next()) else {
             continue;
         };
         let n = word.chars().count();
         if n == 0 || n > MAX_WORD_CHARS || !word.chars().all(is_han) {
             continue;
         }
-        let f: f64 = f.trim().parse().unwrap_or(1.0);
+        let f: f64 = match col3 {
+            Some(s) if !s.trim().is_empty() => s.trim().parse().unwrap_or(1.0),
+            None => match default_freq {
+                Some(df) => df,
+                None => continue,
+            },
+            _ => continue,
+        };
         *freq.entry(word.to_string()).or_default() += f.max(1.0);
     }
     let total: f64 = freq.values().sum();

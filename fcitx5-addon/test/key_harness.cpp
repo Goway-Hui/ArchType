@@ -3646,15 +3646,15 @@ void runDataFileCase() {
     write(root / "user" / "english.txt", "# Rime dictionary\nhello\n", 0);
     check(!stale("english.txt"), "没有标记的英文词表比安装包新：照老办法，用户目录的优先");
 
-    // words.lm：词表 1 号词是标记（WTLM 版本 1，<s> 和标记两个词，没有搭配）
-    const auto wtlm = [](const std::string &marker) {
+    // words.lm：词表 1 号词是标记（WTLM 版本 1 / 2，<s> 和标记两个词，没有搭配）
+    const auto wtlm = [](const std::string &marker, std::uint32_t ver = 1) {
         std::string out = "WTLM";
         const auto u32 = [&out](std::uint32_t v) {
             for (int i = 0; i < 4; ++i) {
                 out.push_back(static_cast<char>((v >> (8 * i)) & 0xff));
             }
         };
-        u32(1);
+        u32(ver);
         u32(2);
         u32(0);
         out += "\x03<s>";
@@ -3670,6 +3670,10 @@ void runDataFileCase() {
     check(archtype::dataFileVersion(root / "user" / "words.lm", "words.lm") == "2026.11.20.0",
           "words.lm 词表里的标记读得出来");
     check(stale("words.lm"), "和安装包同一版的 words.lm 是旧副本");
+    write(root / "system" / "words.lm", wtlm("archtype-data: words.lm 2026.11.09.1 lm-2026.11.09 (wtlm-v2 i8)", 2), 2);
+    check(archtype::dataFileVersion(root / "system" / "words.lm", "words.lm") == "2026.11.09.1",
+          "WTLM v2 的 words.lm 词表标记同样读得出来");
+    write(root / "system" / "words.lm", wtlm("archtype-data: words.lm 2026.11.20.0 lm-2026.11.20"), 2);
     write(root / "user" / "words.lm", wtlm("archtype-data: words.lm 2026.12.01.0 自己训的"), 7);
     check(!stale("words.lm"), "版本比安装包新的 words.lm 照旧优先");
     write(root / "user" / "words.lm", "lm", 7);

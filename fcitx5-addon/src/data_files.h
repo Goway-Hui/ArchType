@@ -20,7 +20,7 @@ namespace archtype {
 //
 // 和 core/src/datamark.rs、settings/archtype-config、tools/datamark.py 同一套规则（docs/DATA.md「数据版本标记」）：
 // 数据文件前 4096 字节里有一串 `archtype-data: <名字> <版本> [来源]`，以换行或 \0 结束。
-// 文本文件是头部一行注释；words.lm（WTLM 版本 1）是词表的 1 号词。版本是点分隔的数字，逐段按数字比。
+// 文本文件是头部一行注释；words.lm（WTLM 版本 1 / 2）是词表的 1 号词。版本是点分隔的数字，逐段按数字比。
 
 inline constexpr std::string_view kDataMarkerKey = "archtype-data:";
 inline constexpr std::size_t kDataMarkerScanBytes = 4096;
@@ -124,7 +124,8 @@ inline std::optional<DataMarker> scanDataMarker(std::string_view head) {
         };
         const auto version = u32At(4);
         const auto words = u32At(8);
-        if (!version || *version != 1 || !words || *words < 2 || head.size() <= 16) {
+        if (!version || (*version != 1 && *version != 2) || !words || *words < 2 ||
+            head.size() <= 16) {
             return std::nullopt;
         }
         const std::size_t at = 17 + static_cast<unsigned char>(head[16]);

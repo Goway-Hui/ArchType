@@ -16,8 +16,8 @@
 //! - 文本文件（TSV、英文词表）：头部一行注释 `# archtype-data: ...`。读取这些文件的代码
 //!   （0.4.0 起都一样）把 `#` 开头的行当注释跳过，所以旧插件读新数据也不出错。第一行本来是注释的
 //!   （「# 由 tools/rime2tsv.py 生成」等），标记插在第二行，旧插件认旧副本的办法照样管用。
-//! - `words.lm`（`WTLM` 版本 1）：词表的 1 号词就是标记本身（0 号是 `<s>`），没有搭配、回退分 0。
-//!   格式版本不变，旧插件当成一个永远不会被查到的词，照常读；见 [`crate::wordlm::set_data_marker`]。
+//! - `words.lm`（`WTLM` 版本 1 / 2）：词表的 1 号词就是标记本身（0 号是 `<s>`），没有搭配、回退分 0。
+//!   格式头不变，旧插件当成一个永远不会被查到的词，照常读；见 [`crate::wordlm::set_data_marker`]。
 //! - 别的二进制文件（如 `nnlm.bin`）：把同样的一串放在文件前 [`SCAN_BYTES`] 字节里，
 //!   以 `\n` 或 `\0` 结尾。
 //!
@@ -151,12 +151,12 @@ pub fn scan(head: &[u8]) -> Option<DataMarker> {
     DataMarker::parse(std::str::from_utf8(&head[at..at + end]).ok()?)
 }
 
-/// `WTLM` 版本 1：u32 版本、词数、二元组数之后是词表，0 号 `<s>`，1 号是标记。
+/// `WTLM` 版本 1 / 2：u32 版本、词数、二元组数之后是词表，0 号 `<s>`，1 号是标记。
 fn wtlm_marker(head: &[u8]) -> Option<DataMarker> {
     let u32_at = |at: usize| -> Option<u32> {
         Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?))
     };
-    if u32_at(4)? != 1 || u32_at(8)? < 2 {
+    if !matches!(u32_at(4)?, 1 | 2) || u32_at(8)? < 2 {
         return None;
     }
     let mut at = 16;
@@ -263,6 +263,21 @@ mod tests {
         cut.extend_from_slice(b"# archtype-data: lexicon.tsv 2026.11.14.5 xxxxxxxx\n");
         assert!(scan(&cut).is_none());
         assert!(scan(b"ni\t\xe4\xbd\xa0\t1\n").is_none());
+        // WTLM v2 同样识别 1 号词的版本标记
+        let mut wtlm2 = b"WTLM".to_vec();
+        wtlm2.extend_from_slice(&2u32.to_le_bytes());
+        wtlm2.extend_from_slice(&2u32.to_le_bytes());
+        wtlm2.extend_from_slice(&0u32.to_le_bytes());
+        wtlm2.push(3);
+        wtlm2.extend_from_slice(b"<s>");
+        let body = b"archtype-data: words.lm 2026.11.09.1 lm-2026.11.09 (wtlm-v2 i8)";
+        wtlm2.push(body.len() as u8);
+        wtlm2.extend_from_slice(body);
+        let m2 = scan(&wtlm2).unwrap();
+        assert_eq!(
+            (m2.name.as_str(), m2.version.as_str(), m2.source.as_str()),
+            ("words.lm", "2026.11.09.1", "lm-2026.11.09 (wtlm-v2 i8)")
+        );
     }
 
     #[test]

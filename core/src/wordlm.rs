@@ -9,6 +9,7 @@
 //!
 //! 文件格式（小端）：
 //!
+//! 版本 1：
 //! ```text
 //! "WTLM" u32 版本=1
 //! u32 词数 n  u32 二元组数 m
@@ -17,6 +18,18 @@
 //! (n+1) × u32  每个 prev 的二元组起点
 //! m × u32  cur 编号（同一 prev 内升序）
 //! m × f32  分数
+//! ```
+//!
+//! 版本 2（紧凑量化格式，文件头与词表与版本 1 完全一致，标记仍在 1 号词）：
+//! ```text
+//! "WTLM" u32 版本=2
+//! u32 词数 n  u32 二元组数 m
+//! n × { u8 字节长 + UTF-8 }        词表，0 号是 <s>
+//! u8 score_mode                    1 = i8（×16，步长 0.0625），2 = i16（×256，步长 0.0039）
+//! n × i16  ln λ(prev) 量化值（×256）
+//! n × uleb128  每行二元组个数（累加得到 starts，总和须等于 m）
+//! m × uleb128  每行内 cur 差分（行首为 cur，其后为 cur - prev_cur - 1）
+//! m × (i8 或 i16)  分数（按 score_mode）
 //! ```
 //!
 //! 版本标记（见 [`crate::datamark`]）：官方发布的模型词表 1 号词是 `archtype-data: words.lm <版本> <来源>`，
@@ -34,7 +47,39 @@ use crate::lm::LanguageModel;
 
 pub const MAGIC: &[u8; 4] = b"WTLM";
 pub const VERSION: u32 = 1;
+pub const VERSION_V2: u32 = 2;
 pub const BOS: &str = "<s>";
+
+const BACKOFF_SCALE: f32 = 256.0;
+const SCORE_SCALE_I8: f32 = 16.0;
+const SCORE_SCALE_I16: f32 = 256.0;
+
+/// WTLM v2 的分数存储精度。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ScoreMode {
+    /// 有符号 8 位定点数（×16，范围 `[-8.0, 7.9375]`，步长 `0.0625`）。
+    I8 = 1,
+    /// 有符号 16 位定点数（×256，范围 `[-128.0, 127.996]`，步长 `0.0039`）。
+    I16 = 2,
+}
+
+impl ScoreMode {
+    fn from_byte(b: u8) -> Result<Self> {
+        match b {
+            1 => Ok(Self::I8),
+            2 => Ok(Self::I16),
+            _ => bail!("未知的 WTLM v2 分数模式 {b}"),
+        }
+    }
+
+    fn scale(self) -> f32 {
+        match self {
+            Self::I8 => SCORE_SCALE_I8,
+            Self::I16 => SCORE_SCALE_I16,
+        }
+    }
+}
 
 /// 模型里没有的词，回退分最低给到这里（自然对数）。
 /// 实测（rime-ice + words.lm）：不设下限时中低频词 top1 82.5%、整句 84.8%，−1.5 时 87.8%、86.2%；
@@ -78,7 +123,7 @@ impl WordLm {
             bail!("不是 ArchType 词级语言模型");
         }
         let version = read_u32(r)?;
-        if version != VERSION {
+        if version != VERSION && version != VERSION_V2 {
             bail!("版本 {version} 不认识");
         }
         let n = read_u32(r)? as usize;
@@ -129,21 +174,71 @@ impl WordLm {
                 slot = (slot + 1) & (slot_count - 1);
             }
         }
-        let backoff = read_f32s(r, n)?;
-        let starts = read_u32s(r, n + 1)?;
-        let curs = read_u32s(r, m)?;
-        let scores = read_f32s(r, m)?;
-        if starts.last().copied() != Some(m as u32) || starts.windows(2).any(|w| w[0] > w[1]) {
-            bail!("二元组索引坏了");
-        }
-        if curs.iter().any(|&c| (c as usize) >= n) {
-            bail!("二元组目标词编号越界");
-        }
-        let mut rest = Vec::new();
-        r.read_to_end(&mut rest)?;
-        if !rest.is_empty() {
-            bail!("文件末尾多了 {} 字节", rest.len());
-        }
+        let (backoff, starts, curs, scores) = if version == VERSION {
+            let backoff = read_f32s(r, n)?;
+            let starts = read_u32s(r, n + 1)?;
+            let curs = read_u32s(r, m)?;
+            let scores = read_f32s(r, m)?;
+            if starts.last().copied() != Some(m as u32) || starts.windows(2).any(|w| w[0] > w[1]) {
+                bail!("二元组索引坏了");
+            }
+            if curs.iter().any(|&c| (c as usize) >= n) {
+                bail!("二元组目标词编号越界");
+            }
+            let mut rest = Vec::new();
+            r.read_to_end(&mut rest)?;
+            if !rest.is_empty() {
+                bail!("文件末尾多了 {} 字节", rest.len());
+            }
+            (backoff, starts, curs, scores)
+        } else {
+            let mut br = ByteChunkReader::new(r);
+            let mode = ScoreMode::from_byte(br.next_u8()?)?;
+            let backoff = br.read_i16_scaled(n, BACKOFF_SCALE)?;
+            let mut starts = Vec::with_capacity(n.saturating_add(1).min(1 << 20));
+            starts.push(0u32);
+            let mut total = 0u64;
+            for _ in 0..n {
+                let len = br.read_uleb128()?;
+                total = total.checked_add(len as u64).context("二元组索引溢出")?;
+                if total > m as u64 {
+                    bail!("二元组索引坏了");
+                }
+                starts.push(total as u32);
+            }
+            if total != m as u64 {
+                bail!("二元组索引坏了");
+            }
+            let mut curs = Vec::with_capacity(m.min(1 << 20));
+            for w in starts.windows(2) {
+                let row_len = (w[1] - w[0]) as usize;
+                let mut prev = 0u32;
+                for j in 0..row_len {
+                    let delta = br.read_uleb128()?;
+                    let cur = if j == 0 {
+                        delta
+                    } else {
+                        prev.checked_add(1)
+                            .and_then(|v| v.checked_add(delta))
+                            .context("二元组目标词编号溢出")?
+                    };
+                    if (cur as usize) >= n {
+                        bail!("二元组目标词编号越界");
+                    }
+                    curs.push(cur);
+                    prev = cur;
+                }
+            }
+            let scores = match mode {
+                ScoreMode::I8 => br.read_i8_scaled(m, mode.scale())?,
+                ScoreMode::I16 => br.read_i16_scaled(m, mode.scale())?,
+            };
+            let extra = br.remaining_bytes()?;
+            if extra > 0 {
+                bail!("文件末尾多了 {extra} 字节");
+            }
+            (backoff, starts, curs, scores)
+        };
         Ok(Self {
             slots,
             word_bytes,
@@ -311,6 +406,139 @@ fn read_f32s(r: &mut impl std::io::Read, n: usize) -> Result<Vec<f32>> {
     read_words(r, n, f32::from_le_bytes)
 }
 
+/// 分块缓冲读取器：解析 WTLM v2 的 varint 和量化数组时避免逐字节调用 `Read::read_exact`，
+/// 同时不把整个文件复制进内存。
+struct ByteChunkReader<'a, R: std::io::Read> {
+    r: &'a mut R,
+    buf: Vec<u8>,
+    pos: usize,
+    len: usize,
+}
+
+impl<'a, R: std::io::Read> ByteChunkReader<'a, R> {
+    fn new(r: &'a mut R) -> Self {
+        Self {
+            r,
+            buf: vec![0u8; 1 << 16],
+            pos: 0,
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn fill(&mut self) -> Result<usize> {
+        self.pos = 0;
+        self.len = self.r.read(&mut self.buf)?;
+        Ok(self.len)
+    }
+
+    #[inline]
+    fn next_u8(&mut self) -> Result<u8> {
+        if self.pos == self.len && self.fill()? == 0 {
+            bail!("文件截断");
+        }
+        let b = self.buf[self.pos];
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn read_exact_into(&mut self, mut dst: &mut [u8]) -> Result<()> {
+        while !dst.is_empty() {
+            if self.pos == self.len && self.fill()? == 0 {
+                bail!("文件截断");
+            }
+            let take = dst.len().min(self.len - self.pos);
+            dst[..take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
+            self.pos += take;
+            dst = &mut dst[take..];
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn read_uleb128(&mut self) -> Result<u32> {
+        let mut val = 0u32;
+        let mut shift = 0u32;
+        loop {
+            let b = self.next_u8()?;
+            if shift == 28 && (b & 0xf0) != 0 {
+                bail!("uleb128 溢出");
+            }
+            val |= u32::from(b & 0x7f) << shift;
+            if (b & 0x80) == 0 {
+                return Ok(val);
+            }
+            shift += 7;
+            if shift >= 35 {
+                bail!("uleb128 溢出");
+            }
+        }
+    }
+
+    fn read_i8_scaled(&mut self, n: usize, scale: f32) -> Result<Vec<f32>> {
+        let inv = 1.0 / scale;
+        let mut out = Vec::with_capacity(n.min(1 << 20));
+        let mut chunk = [0u8; 1 << 14];
+        let mut left = n;
+        while left > 0 {
+            let take = left.min(chunk.len());
+            self.read_exact_into(&mut chunk[..take])?;
+            out.extend(chunk[..take].iter().map(|&b| (b as i8) as f32 * inv));
+            left -= take;
+        }
+        Ok(out)
+    }
+
+    fn read_i16_scaled(&mut self, n: usize, scale: f32) -> Result<Vec<f32>> {
+        let inv = 1.0 / scale;
+        let mut out = Vec::with_capacity(n.min(1 << 20));
+        let mut chunk = [0u8; 1 << 14];
+        let mut left = n;
+        while left > 0 {
+            let take = left.min(chunk.len() / 2);
+            self.read_exact_into(&mut chunk[..take * 2])?;
+            out.extend(
+                chunk[..take * 2]
+                    .chunks_exact(2)
+                    .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 * inv),
+            );
+            left -= take;
+        }
+        Ok(out)
+    }
+
+    fn remaining_bytes(&mut self) -> Result<usize> {
+        let mut extra = self.len - self.pos;
+        let mut tail = Vec::new();
+        self.r.read_to_end(&mut tail)?;
+        extra += tail.len();
+        Ok(extra)
+    }
+}
+
+fn encode_uleb128(out: &mut Vec<u8>, mut val: u32) {
+    loop {
+        let b = (val & 0x7f) as u8;
+        val >>= 7;
+        if val != 0 {
+            out.push(b | 0x80);
+        } else {
+            out.push(b);
+            return;
+        }
+    }
+}
+
+fn quantize_i16(val: f32, scale: f32) -> i16 {
+    (val * scale)
+        .round()
+        .clamp(i16::MIN as f32, i16::MAX as f32) as i16
+}
+
+fn quantize_i8(val: f32, scale: f32) -> i8 {
+    (val * scale).round().clamp(i8::MIN as f32, i8::MAX as f32) as i8
+}
+
 struct Reader<'a> {
     d: &'a [u8],
     at: usize,
@@ -322,6 +550,9 @@ impl<'a> Reader<'a> {
         self.at += n;
         Ok(s)
     }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
     fn u32(&mut self) -> Result<u32> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -332,10 +563,79 @@ impl<'a> Reader<'a> {
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect())
     }
+    fn uleb128(&mut self) -> Result<u32> {
+        let mut val = 0u32;
+        let mut shift = 0u32;
+        loop {
+            let b = self.u8()?;
+            if shift == 28 && (b & 0xf0) != 0 {
+                bail!("uleb128 溢出");
+            }
+            val |= u32::from(b & 0x7f) << shift;
+            if (b & 0x80) == 0 {
+                return Ok(val);
+            }
+            shift += 7;
+            if shift >= 35 {
+                bail!("uleb128 溢出");
+            }
+        }
+    }
+}
+
+/// 将任意 WTLM v1 或 v2 字节重新打包为紧凑的 WTLM v2（保留词表中的版本标记）。
+pub fn repack_v2(data: &[u8], mode: ScoreMode) -> Result<Vec<u8>> {
+    let lm = WordLm::from_bytes(data)?;
+    let n = lm.word_end.len();
+    let m = lm.curs.len();
+    let mut out = Vec::with_capacity(data.len() / 2);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&VERSION_V2.to_le_bytes());
+    out.extend_from_slice(&(n as u32).to_le_bytes());
+    out.extend_from_slice(&(m as u32).to_le_bytes());
+    for i in 0..n {
+        let w = lm.word_bytes(i);
+        out.push(w.len() as u8);
+        out.extend_from_slice(w);
+    }
+    out.push(mode as u8);
+    for &b in &lm.backoff {
+        out.extend_from_slice(&quantize_i16(b, BACKOFF_SCALE).to_le_bytes());
+    }
+    for w in lm.starts.windows(2) {
+        encode_uleb128(&mut out, w[1] - w[0]);
+    }
+    for w in lm.starts.windows(2) {
+        let (a, b) = (w[0] as usize, w[1] as usize);
+        let mut prev = 0u32;
+        for (j, &c) in lm.curs[a..b].iter().enumerate() {
+            let delta = if j == 0 {
+                c
+            } else {
+                c.checked_sub(prev + 1).context("二元组目标词未严格升序")?
+            };
+            encode_uleb128(&mut out, delta);
+            prev = c;
+        }
+    }
+    let scale = mode.scale();
+    match mode {
+        ScoreMode::I8 => {
+            for &s in &lm.scores {
+                out.push(quantize_i8(s, scale) as u8);
+            }
+        }
+        ScoreMode::I16 => {
+            for &s in &lm.scores {
+                out.extend_from_slice(&quantize_i16(s, scale).to_le_bytes());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// 给模型文件加上（或换掉）版本标记：词表 1 号插入标记，原来 1 号及以后的词编号加一；
-/// 已经有标记时只换掉那个词。格式版本不变，0.4.0 的读取代码照样能读。
+/// 已经有标记时只换掉那个词。同时支持 WTLM v1 和 v2，保持输入文件的格式版本不变。
 pub fn set_data_marker(data: &[u8], marker: &DataMarker) -> Result<Vec<u8>> {
     let body = marker.body();
     if body.len() > 255 {
@@ -346,7 +646,7 @@ pub fn set_data_marker(data: &[u8], marker: &DataMarker) -> Result<Vec<u8>> {
         bail!("不是 ArchType 词级语言模型");
     }
     let version = r.u32()?;
-    if version != VERSION {
+    if version != VERSION && version != VERSION_V2 {
         bail!("版本 {version} 不认识");
     }
     let n = r.u32()? as usize;
@@ -359,26 +659,125 @@ pub fn set_data_marker(data: &[u8], marker: &DataMarker) -> Result<Vec<u8>> {
         let len = r.take(1)?[0] as usize;
         words.push(r.take(len)?);
     }
-    let backoff = r.take(n * 4)?;
-    let starts = r.u32s(n + 1)?;
-    let curs = r.u32s(m)?;
-    let scores = r.take(m * 4)?;
-    if r.at != data.len() {
-        bail!("文件末尾多了 {} 字节", data.len() - r.at);
-    }
     let has = n > 1
         && (words[1].starts_with(datamark::KEY.as_bytes())
             || words[1].starts_with(datamark::LEGACY_KEY.as_bytes()));
 
+    if version == VERSION {
+        let backoff = r.take(n * 4)?;
+        let starts = r.u32s(n + 1)?;
+        let curs = r.u32s(m)?;
+        let scores = r.take(m * 4)?;
+        if r.at != data.len() {
+            bail!("文件末尾多了 {} 字节", data.len() - r.at);
+        }
+        let mut out = Vec::with_capacity(data.len() + body.len() + 16);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&VERSION.to_le_bytes());
+        out.extend_from_slice(&((n + usize::from(!has)) as u32).to_le_bytes());
+        out.extend_from_slice(&(m as u32).to_le_bytes());
+        for (i, w) in words.iter().enumerate() {
+            if i == 1 && has {
+                continue;
+            }
+            out.push(w.len() as u8);
+            out.extend_from_slice(w);
+            if i == 0 {
+                out.push(body.len() as u8);
+                out.extend_from_slice(body.as_bytes());
+            }
+        }
+        out.extend_from_slice(&backoff[..4]);
+        if !has {
+            out.extend_from_slice(&0f32.to_le_bytes());
+        }
+        out.extend_from_slice(&backoff[4..]);
+        for (i, s) in starts.iter().enumerate() {
+            out.extend_from_slice(&s.to_le_bytes());
+            if i == 1 && !has {
+                out.extend_from_slice(&s.to_le_bytes()); // 标记那一行是空的
+            }
+        }
+        for &c in &curs {
+            let c = if has || c == 0 { c } else { c + 1 };
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out.extend_from_slice(scores);
+        return Ok(out);
+    }
+
+    // version == VERSION_V2
+    let body_start = r.at;
+    let mode = ScoreMode::from_byte(r.u8()?)?;
+    let backoff = r.take(n * 2)?;
+    let mut row_lens = Vec::with_capacity(n);
+    let mut total = 0u64;
+    for _ in 0..n {
+        let rl = r.uleb128()?;
+        total += rl as u64;
+        row_lens.push(rl);
+    }
+    if total != m as u64 {
+        bail!("二元组索引坏了");
+    }
+    let score_bytes = m * match mode {
+        ScoreMode::I8 => 1,
+        ScoreMode::I16 => 2,
+    };
+    if has {
+        for &rl in &row_lens {
+            for _ in 0..rl {
+                let _ = r.uleb128()?;
+            }
+        }
+        let _ = r.take(score_bytes)?;
+        if r.at != data.len() {
+            bail!("文件末尾多了 {} 字节", data.len() - r.at);
+        }
+        let mut out = Vec::with_capacity(data.len() + body.len());
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&VERSION_V2.to_le_bytes());
+        out.extend_from_slice(&(n as u32).to_le_bytes());
+        out.extend_from_slice(&(m as u32).to_le_bytes());
+        for (i, w) in words.iter().enumerate() {
+            if i == 1 {
+                out.push(body.len() as u8);
+                out.extend_from_slice(body.as_bytes());
+            } else {
+                out.push(w.len() as u8);
+                out.extend_from_slice(w);
+            }
+        }
+        out.extend_from_slice(&data[body_start..]);
+        return Ok(out);
+    }
+
+    let mut new_deltas = Vec::with_capacity(m * 2);
+    for &rl in &row_lens {
+        let mut prev_old = 0u32;
+        let mut prev_new = 0u32;
+        for j in 0..rl {
+            let delta = r.uleb128()?;
+            let old_c = if j == 0 { delta } else { prev_old + 1 + delta };
+            prev_old = old_c;
+            let new_c = if old_c == 0 { 0 } else { old_c + 1 };
+            encode_uleb128(
+                &mut new_deltas,
+                if j == 0 { new_c } else { new_c - prev_new - 1 },
+            );
+            prev_new = new_c;
+        }
+    }
+    let scores = r.take(score_bytes)?;
+    if r.at != data.len() {
+        bail!("文件末尾多了 {} 字节", data.len() - r.at);
+    }
     let mut out = Vec::with_capacity(data.len() + body.len() + 16);
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
-    out.extend_from_slice(&((n + usize::from(!has)) as u32).to_le_bytes());
+    out.extend_from_slice(&VERSION_V2.to_le_bytes());
+    out.extend_from_slice(&((n + 1) as u32).to_le_bytes());
     out.extend_from_slice(&(m as u32).to_le_bytes());
     for (i, w) in words.iter().enumerate() {
-        if i == 1 && has {
-            continue;
-        }
         out.push(w.len() as u8);
         out.extend_from_slice(w);
         if i == 0 {
@@ -386,21 +785,17 @@ pub fn set_data_marker(data: &[u8], marker: &DataMarker) -> Result<Vec<u8>> {
             out.extend_from_slice(body.as_bytes());
         }
     }
-    out.extend_from_slice(&backoff[..4]);
-    if !has {
-        out.extend_from_slice(&0f32.to_le_bytes());
-    }
-    out.extend_from_slice(&backoff[4..]);
-    for (i, s) in starts.iter().enumerate() {
-        out.extend_from_slice(&s.to_le_bytes());
-        if i == 1 && !has {
-            out.extend_from_slice(&s.to_le_bytes()); // 标记那一行是空的
+    out.push(mode as u8);
+    out.extend_from_slice(&backoff[..2]);
+    out.extend_from_slice(&0i16.to_le_bytes());
+    out.extend_from_slice(&backoff[2..]);
+    for (i, &rl) in row_lens.iter().enumerate() {
+        encode_uleb128(&mut out, rl);
+        if i == 0 {
+            encode_uleb128(&mut out, 0); // 标记那一行是空的
         }
     }
-    for &c in &curs {
-        let c = if has || c == 0 { c } else { c + 1 };
-        out.extend_from_slice(&c.to_le_bytes());
-    }
+    out.extend_from_slice(&new_deltas);
     out.extend_from_slice(scores);
     Ok(out)
 }
@@ -652,5 +1047,72 @@ mod tests {
         let mut longer = bytes.clone();
         longer.push(0);
         assert!(set_data_marker(&longer, &marker).is_err());
+    }
+
+    #[test]
+    fn wtlm_v2_repack_and_marker() {
+        let words: Vec<String> = ["<s>", "我们", "明天", "见", "面"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let key = |a: u64, b: u64| a << 32 | b;
+        let counts = Counts {
+            words,
+            unigram: vec![10, 10, 9, 6, 50],
+            history: vec![10, 8, 7, 0, 0],
+            bigram: vec![
+                (key(0, 1), 10),
+                (key(1, 2), 8),
+                (key(2, 1), 3),
+                (key(2, 3), 6),
+            ],
+        };
+        let (v1_bytes, _, _) = build(&counts, BuildConfig::default()).unwrap();
+        let v1 = WordLm::from_bytes(&v1_bytes).unwrap();
+
+        for (mode, tol) in [(ScoreMode::I16, 0.005), (ScoreMode::I8, 0.04)] {
+            let v2_bytes = repack_v2(&v1_bytes, mode).unwrap();
+            assert!(v2_bytes.len() < v1_bytes.len());
+            let v2 = WordLm::from_bytes(&v2_bytes).unwrap();
+            assert_eq!(v2.words(), v1.words());
+            assert_eq!(v2.bigrams(), v1.bigrams());
+            for (prev, cur) in [
+                (None, "我们"),
+                (Some("我们"), "明天"),
+                (Some("明天"), "见"),
+                (Some("明天"), "我们"),
+                (Some("明天"), "面"),
+                (Some("明天"), "不认识"),
+            ] {
+                let d = (v2.score(prev, cur) - v1.score(prev, cur)).abs();
+                assert!(d <= tol, "mode={mode:?} {prev:?}->{cur} diff={d}");
+            }
+
+            // 在 v2 上加标记、换标记、截断/多余字节检测
+            let m1 = DataMarker::new("words.lm", "2026.11.20.1", "wtlm-v2").unwrap();
+            let marked = set_data_marker(&v2_bytes, &m1).unwrap();
+            assert_eq!(datamark::scan(&marked).as_ref(), Some(&m1));
+            let lm = WordLm::from_bytes(&marked).unwrap();
+            assert_eq!(lm.data_marker(), Some(&m1));
+            assert_eq!(lm.words(), v2.words() + 1);
+            assert_eq!(lm.score(Some("明天"), "见"), v2.score(Some("明天"), "见"));
+            assert_eq!(
+                lm.score(Some("明天"), "我们"),
+                v2.score(Some("明天"), "我们")
+            );
+
+            let m2 = DataMarker::new("words.lm", "2026.12.01.0", "").unwrap();
+            let replaced = set_data_marker(&marked, &m2).unwrap();
+            let lm2 = WordLm::from_bytes(&replaced).unwrap();
+            assert_eq!(lm2.data_marker(), Some(&m2));
+            assert_eq!(lm2.words(), lm.words());
+            assert_eq!(lm2.score(Some("明天"), "见"), v2.score(Some("明天"), "见"));
+
+            assert!(set_data_marker(&v2_bytes[..v2_bytes.len() - 1], &m1).is_err());
+            let mut extra = v2_bytes.clone();
+            extra.push(0);
+            assert!(set_data_marker(&extra, &m1).is_err());
+            assert!(WordLm::from_bytes(&extra).is_err());
+        }
     }
 }

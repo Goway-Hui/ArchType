@@ -109,7 +109,7 @@ def _wtlm_marker(head):
     if len(head) < 17:
         return None
     version, n = struct.unpack_from("<II", head, 4)
-    if version != 1 or n < 2:
+    if version not in (1, 2) or n < 2:
         return None
     at = 17 + head[16]
     if at >= len(head):
@@ -163,8 +163,35 @@ def stamp_text(data, line):
     return b"".join(lines)
 
 
+def _read_uleb128(data, at):
+    val = 0
+    shift = 0
+    while True:
+        if at >= len(data):
+            raise ValueError("文件截断")
+        b = data[at]
+        at += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, at
+        shift += 7
+        if shift >= 35:
+            raise ValueError("uleb128 溢出")
+
+
+def _encode_uleb128(out, val):
+    while True:
+        b = val & 0x7F
+        val >>= 7
+        if val:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return
+
+
 def stamp_wtlm(data, marker):
-    """和 core/src/wordlm.rs 的 set_data_marker 一样。"""
+    """和 core/src/wordlm.rs 的 set_data_marker 一样，支持 WTLM v1 和 v2。"""
     import array
     raw = marker.encode("utf-8")
     if len(raw) > 255:
@@ -172,43 +199,116 @@ def stamp_wtlm(data, marker):
     if data[:4] != b"WTLM":
         raise ValueError("不是 ArchType 词级语言模型")
     version, n, m = struct.unpack_from("<III", data, 4)
-    if version != 1:
+    if version not in (1, 2):
         raise ValueError(f"版本 {version} 不认识")
     if n == 0:
         raise ValueError("词表是空的（没有 <s>）")
     at = 16
     words = []
     for _ in range(n):
+        if at >= len(data):
+            raise ValueError("文件截断")
         size = data[at]
+        if at + 1 + size > len(data):
+            raise ValueError("文件截断")
         words.append(data[at + 1:at + 1 + size])
         at += 1 + size
-    backoff = data[at:at + 4 * n]
-    at += 4 * n
-    starts = array.array("I", data[at:at + 4 * (n + 1)])
-    at += 4 * (n + 1)
-    curs = array.array("I", data[at:at + 4 * m])
-    at += 4 * m
-    scores = data[at:at + 4 * m]
-    at += 4 * m
-    if len(starts) != n + 1 or len(curs) != m or len(scores) != 4 * m or at != len(data):
-        raise ValueError("文件截断或末尾有多余的字节")
-    if sys.byteorder != "little":
-        starts.byteswap()
-        curs.byteswap()
-    has = n > 1 and words[1].startswith(KEY.encode())
+    has = n > 1 and (words[1].startswith(KEY.encode())
+                     or any(words[1].startswith(legacy.encode()) for legacy in LEGACY_KEYS))
+    if version == 1:
+        backoff = data[at:at + 4 * n]
+        at += 4 * n
+        starts = array.array("I", data[at:at + 4 * (n + 1)])
+        at += 4 * (n + 1)
+        curs = array.array("I", data[at:at + 4 * m])
+        at += 4 * m
+        scores = data[at:at + 4 * m]
+        at += 4 * m
+        if len(starts) != n + 1 or len(curs) != m or len(scores) != 4 * m or at != len(data):
+            raise ValueError("文件截断或末尾有多余的字节")
+        if sys.byteorder != "little":
+            starts.byteswap()
+            curs.byteswap()
+        if has:
+            words[1] = raw
+        else:
+            words.insert(1, raw)
+            backoff = backoff[:4] + struct.pack("<f", 0.0) + backoff[4:]
+            starts.insert(1, starts[1])
+            curs = array.array("I", (c + 1 if c else 0 for c in curs))
+        if sys.byteorder != "little":
+            starts.byteswap()
+            curs.byteswap()
+        out = [b"WTLM", struct.pack("<III", 1, len(words), m)]
+        out.extend(bytes([len(w)]) + w for w in words)
+        out += [backoff, starts.tobytes(), curs.tobytes(), scores]
+        return b"".join(out)
+
+    # version == 2
+    if at >= len(data):
+        raise ValueError("文件截断")
+    body_start = at
+    score_mode = data[at]
+    if score_mode not in (1, 2):
+        raise ValueError(f"未知的 WTLM v2 分数模式 {score_mode}")
+    at += 1
+    backoff_len = 2 * n
+    if at + backoff_len > len(data):
+        raise ValueError("文件截断")
+    backoff = data[at:at + backoff_len]
+    at += backoff_len
+    row_lens = []
+    total = 0
+    for _ in range(n):
+        rl, at = _read_uleb128(data, at)
+        total += rl
+        row_lens.append(rl)
+    if total != m:
+        raise ValueError("二元组索引坏了")
+    cur_deltas_start = at
     if has:
+        # 校验剩余部分长度，确保截断或多余字节会报错
+        for rl in row_lens:
+            for _ in range(rl):
+                _, at = _read_uleb128(data, at)
+        score_bytes = m * (1 if score_mode == 1 else 2)
+        if at + score_bytes != len(data):
+            raise ValueError("文件截断或末尾有多余的字节")
         words[1] = raw
-    else:
-        words.insert(1, raw)
-        backoff = backoff[:4] + struct.pack("<f", 0.0) + backoff[4:]
-        starts.insert(1, starts[1])
-        curs = array.array("I", (c + 1 if c else 0 for c in curs))
-    if sys.byteorder != "little":
-        starts.byteswap()
-        curs.byteswap()
-    out = [b"WTLM", struct.pack("<III", 1, len(words), m)]
+        out = [b"WTLM", struct.pack("<III", 2, len(words), m)]
+        out.extend(bytes([len(w)]) + w for w in words)
+        out.append(data[body_start:])
+        return b"".join(out)
+
+    # 没有旧标记：插入 1 号词，所有 cur >= 1 编号 +1
+    new_deltas = bytearray()
+    for rl in row_lens:
+        prev_new = 0
+        prev_old = 0
+        for j in range(rl):
+            delta, at = _read_uleb128(data, at)
+            old_c = delta if j == 0 else prev_old + 1 + delta
+            prev_old = old_c
+            new_c = 0 if old_c == 0 else old_c + 1
+            _encode_uleb128(new_deltas, new_c if j == 0 else new_c - prev_new - 1)
+            prev_new = new_c
+    score_bytes = m * (1 if score_mode == 1 else 2)
+    if at + score_bytes != len(data):
+        raise ValueError("文件截断或末尾有多余的字节")
+    scores = data[at:]
+    words.insert(1, raw)
+    new_backoff = backoff[:2] + struct.pack("<h", 0) + backoff[2:]
+    row_lens.insert(1, 0)
+    new_row_lens = bytearray()
+    for rl in row_lens:
+        _encode_uleb128(new_row_lens, rl)
+    out = [b"WTLM", struct.pack("<III", 2, len(words), m)]
     out.extend(bytes([len(w)]) + w for w in words)
-    out += [backoff, starts.tobytes(), curs.tobytes(), scores]
+    out.append(bytes([score_mode]))
+    out.append(new_backoff)
+    out.append(bytes(new_row_lens))
+    out.append(bytes(new_deltas))
+    out.append(scores)
     return b"".join(out)
 
 
@@ -309,6 +409,21 @@ def self_test():
         assert file_version(lm) == ("words.lm", "2026.11.21.0", "")
         with open(lm, "rb") as f:
             assert len(f.read()) == len(expect) - len(marker) + len(body("words.lm", "2026.11.21.0"))
+        # WTLM v2：同样支持加标记和换标记
+        lm2 = os.path.join(root, "words_v2.lm")
+        v2 = b"WTLM" + struct.pack("<III", 2, 3, 2)
+        v2 += b"".join(bytes([len(w.encode())]) + w.encode() for w in words)
+        v2 += bytes([2]) + struct.pack("<3h", -128, -256, 0)  # score_mode=2 (i16)
+        v2 += bytes([1, 1, 0])  # row_lens
+        v2 += bytes([1, 2])  # cur deltas
+        v2 += struct.pack("<2h", 384, 640)  # scores
+        with open(lm2, "wb") as f:
+            f.write(v2)
+        assert read_marker(lm2) is None
+        stamp(lm2, "words.lm", "2026.11.20.1", "wtlm-v2")
+        assert read_marker(lm2) == ("words.lm", "2026.11.20.1", "wtlm-v2")
+        stamp(lm2, "words.lm", "2026.11.22.0")
+        assert read_marker(lm2) == ("words.lm", "2026.11.22.0", "")
         legacy = os.path.join(root, "old", "words.lm")
         os.makedirs(os.path.dirname(legacy))
         with open(legacy, "wb") as f:

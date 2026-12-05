@@ -976,24 +976,125 @@ impl MemoryLexicon {
         })
     }
 
-    /// 从 TSV 文本加载。
+    /// 从 TSV 文本加载（支持标准 3 列 TSV 与 `# archtype-lexicon: compact-v1` 紧凑格式）。
     pub fn from_tsv_str(data: &str) -> Result<Self> {
         let mut parsed = Parsed::default();
+        let mut compact = false;
+        let mut default_freq: Option<f64> = None;
+        let mut in_body = false;
+        let mut default_py: HashMap<char, &str> = HashMap::new();
+        let mut expanded_py = String::new();
+
         for (line_no, raw) in data.lines().enumerate() {
-            let line = raw.trim_end();
-            if line.is_empty() || line.starts_with('#') {
+            let line = raw.trim_end_matches([' ', '\r', '\n']);
+            if line.is_empty() {
                 continue;
             }
+            if line.starts_with('#') {
+                if !in_body {
+                    if let Some(rest) = line.strip_prefix("# archtype-lexicon:") {
+                        let mut parts = rest.split_whitespace();
+                        match parts.next() {
+                            Some("compact-v1") => {
+                                compact = true;
+                                for tok in parts {
+                                    if let Some(val) = tok.strip_prefix("default-freq=") {
+                                        let f: f64 = val.parse().with_context(|| {
+                                            format!("第 {} 行默认频次不是数字: {val}", line_no + 1)
+                                        })?;
+                                        if !f.is_finite() || f <= 0.0 {
+                                            bail!("第 {} 行默认频次无效: {val}", line_no + 1);
+                                        }
+                                        default_freq = Some(f);
+                                    }
+                                }
+                            }
+                            other => {
+                                bail!(
+                                    "第 {} 行不支持的词库格式声明: {}",
+                                    line_no + 1,
+                                    other.unwrap_or("")
+                                );
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            in_body = true;
+
             let mut cols = line.split('\t');
-            let pinyin = cols.next().unwrap_or("");
+            let col1 = cols.next().unwrap_or("");
             let word = cols.next().unwrap_or("");
-            let freq = cols.next().unwrap_or("");
-            if cols.next().is_some() || pinyin.is_empty() || word.is_empty() || freq.is_empty() {
+            let col3 = cols.next();
+            if cols.next().is_some() || word.is_empty() {
                 bail!("第 {} 行应为 3 列：拼音<TAB>词<TAB>频次", line_no + 1);
             }
-            let freq: f64 = freq
-                .parse()
-                .with_context(|| format!("第 {} 行频次不是数字: {freq}", line_no + 1))?;
+            let freq: f64 = match col3 {
+                Some(s) if !s.is_empty() => s
+                    .parse()
+                    .with_context(|| format!("第 {} 行频次不是数字: {s}", line_no + 1))?,
+                None if compact && default_freq.is_some() => default_freq.unwrap(),
+                _ => bail!("第 {} 行应为 3 列：拼音<TAB>词<TAB>频次", line_no + 1),
+            };
+
+            let pinyin: &str = if !compact {
+                if col1.is_empty() {
+                    bail!("第 {} 行应为 3 列：拼音<TAB>词<TAB>频次", line_no + 1);
+                }
+                col1
+            } else {
+                let mut chs = word.chars();
+                let first_ch = chs.next();
+                let is_single = first_ch.is_some() && chs.next().is_none();
+                if is_single {
+                    if col1.is_empty() {
+                        bail!("第 {} 行单字词条缺少拼音", line_no + 1);
+                    }
+                    if !col1.contains(' ') && !col1.contains('\'') {
+                        default_py.entry(first_ch.unwrap()).or_insert(col1);
+                    }
+                    col1
+                } else if col1.is_empty() {
+                    expanded_py.clear();
+                    for (idx, ch) in word.chars().enumerate() {
+                        let Some(&py) = default_py.get(&ch) else {
+                            bail!("第 {} 行字符「{ch}」缺少默认拼音", line_no + 1);
+                        };
+                        if idx > 0 {
+                            expanded_py.push(' ');
+                        }
+                        expanded_py.push_str(py);
+                    }
+                    &expanded_py
+                } else if col1.contains('.') {
+                    expanded_py.clear();
+                    let mut syls = col1.split(' ');
+                    for (idx, ch) in word.chars().enumerate() {
+                        let Some(syl) = syls.next() else {
+                            bail!("第 {} 行拼音音节数与字数不一致", line_no + 1);
+                        };
+                        if idx > 0 {
+                            expanded_py.push(' ');
+                        }
+                        if syl == "." {
+                            let Some(&py) = default_py.get(&ch) else {
+                                bail!("第 {} 行字符「{ch}」缺少默认拼音", line_no + 1);
+                            };
+                            expanded_py.push_str(py);
+                        } else {
+                            expanded_py.push_str(syl);
+                        }
+                    }
+                    if syls.next().is_some() {
+                        bail!("第 {} 行拼音音节数与字数不一致", line_no + 1);
+                    }
+                    &expanded_py
+                } else {
+                    col1
+                }
+            };
+
             // 音节不认识（各地方言音、冷僻拼音）时跳过这一行，
             // 不要让一条脏数据毁掉整个词库。
             match check_entry(pinyin, word, freq) {
@@ -3131,5 +3232,69 @@ mod tests {
         // 文件不存在是清空，不是出错
         assert_eq!(user.load_custom(&path).unwrap(), 0);
         assert!(!user.is_custom("妮好"));
+    }
+
+    #[test]
+    fn compact_v1_parses_identically_to_standard_tsv() {
+        let standard = concat!(
+            "# 由 tools/rime2tsv.py 生成\n",
+            "# archtype-data: lexicon.tsv 2026.11.14.9 rime-ice\n",
+            "zhong\t中\t8000\n",
+            "guo\t国\t7000\n",
+            "yin\t银\t5000\n",
+            "xing\t行\t9000\n",
+            "hang\t行\t3000\n",
+            "zhong guo\t中国\t100\n",
+            "yin hang\t银行\t100\n",
+            "yin xing\t银行\t200\n",
+            "wan er\t玩儿\t100\n",
+        );
+        let compact = concat!(
+            "# 由 tools/rime2tsv.py 生成\n",
+            "# archtype-data: lexicon.tsv 2026.11.14.9 rime-ice\n",
+            "# archtype-lexicon: compact-v1 default-freq=100\n",
+            "zhong\t中\t8000\n",
+            "guo\t国\t7000\n",
+            "xing\t行\t9000\n",
+            "hang\t行\t3000\n",
+            "yin\t银\t5000\n",
+            "\t中国\n",
+            "wan er\t玩儿\n",
+            "\t银行\t200\n",
+            ". hang\t银行\n",
+        );
+        let a = MemoryLexicon::from_tsv_str(standard).unwrap();
+        let b = MemoryLexicon::from_tsv_str(compact).unwrap();
+        assert_eq!(a.len(), b.len());
+        assert_eq!(a.total_freq(), b.total_freq());
+        let q = |s: &str, erhua: bool| Syllable::from_text(s).unwrap().query(erhua);
+        for query in [
+            vec![q("zhong", false), q("guo", false)],
+            vec![q("yin", false), q("hang", false)],
+            vec![q("yin", false), q("xing", false)],
+            vec![q("wan", true)],
+        ] {
+            let mut wa: Vec<_> = a
+                .lookup(&query)
+                .into_iter()
+                .map(|e| (e.word, e.freq))
+                .collect();
+            let mut wb: Vec<_> = b
+                .lookup(&query)
+                .into_iter()
+                .map(|e| (e.word, e.freq))
+                .collect();
+            wa.sort_by(|x, y| x.0.cmp(&y.0).then_with(|| x.1.total_cmp(&y.1)));
+            wb.sort_by(|x, y| x.0.cmp(&y.0).then_with(|| x.1.total_cmp(&y.1)));
+            assert_eq!(wa, wb);
+        }
+
+        // 未声明 compact-v1 时省略拼音或频次仍按标准 3 列报错
+        assert!(MemoryLexicon::from_tsv_str("\t中国\t100\n").is_err());
+        assert!(MemoryLexicon::from_tsv_str("zhong guo\t中国\n").is_err());
+        // 缺少默认拼音时报错
+        assert!(
+            MemoryLexicon::from_tsv_str("# archtype-lexicon: compact-v1\n\t中国\t100\n").is_err()
+        );
     }
 }

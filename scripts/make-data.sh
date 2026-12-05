@@ -141,6 +141,8 @@ fi
 python3 tools/add_hotwords.py "$OUT/lexicon.rime.tsv" data/hotwords.tsv > "$OUT/lexicon.hot.tsv"
 python3 tools/add_hotwords.py "$OUT/lexicon.hot.tsv" data/rime-ice-freq.tsv --block data/blocklist.tsv > "$OUT/lexicon.tsv"
 rm "$OUT/lexicon.rime.tsv" "$OUT/lexicon.hot.tsv"
+# 转为 compact-v1 紧凑格式（无损，单字默认拼音省略 + 按词排序，约省 44% 磁盘与 43% 压缩体积）
+python3 tools/compact-lexicon.py "$OUT/lexicon.tsv" "$OUT/lexicon.tsv"
 cat "$RIME/en_dicts/en.dict.yaml" "$RIME/en_dicts/en_ext.dict.yaml" > "$OUT/english.txt"
 cp "$RIME/LICENSE" "$OUT/LICENSE"
 
@@ -154,6 +156,9 @@ cp "$RIME/LICENSE" "$OUT/LICENSE"
 # （它不会重新生成），以后不动。没有标记的新模型会在下面写清单时报错。
 LM_URL=https://github.com/Goway-Hui/ArchType/releases/download/lm-2026.11.09/words.lm.xz
 LM_SHA256=42cb7c4a7cededa29b1a9ff105530085529fefff96535cc051341ebd51605dbe
+LM_V2_VERSION=2026.11.09.1
+LM_V2_SOURCE="lm-2026.11.09 (wtlm-v2 i8)"
+LM_V2_SHA256=f4685c2686d7ce22dad4e57724ce43f3f7d450f496b246437644b81a3aa3c75e
 if [[ -n "${ARCHTYPE_LM_FILE:-}" ]]; then
   cp "$ARCHTYPE_LM_FILE" "$OUT/words.lm"
 else
@@ -167,8 +172,14 @@ else
   fi
 fi
 actual=$(sha256 "$OUT/words.lm")
-if [[ "$actual" != "$LM_SHA256" ]]; then
-  echo "words.lm 的 sha256 对不上（应为 ${LM_SHA256}，实际 ${actual}）" >&2
+if [[ "$actual" == "$LM_SHA256" ]]; then
+  # 原始上游 WTLM v1 -> 转为紧凑量化格式 WTLM v2（i8）并写版本标记
+  python3 tools/compact-lm.py "$OUT/words.lm" "$OUT/words.lm" --mode i8
+  python3 tools/datamark.py stamp "$OUT/words.lm" words.lm "$LM_V2_VERSION" --source "$LM_V2_SOURCE"
+  actual=$(sha256 "$OUT/words.lm")
+fi
+if [[ "$actual" != "$LM_V2_SHA256" ]]; then
+  echo "words.lm 的 sha256 对不上（应为原始 v1 ${LM_SHA256} 或压缩后 v2 ${LM_V2_SHA256}，实际 ${actual}）" >&2
   exit 1
 fi
 
@@ -221,7 +232,8 @@ DATE=$(git -C "$RIME" log -1 --format=%cs 2>/dev/null || date +%F)
 # 6：数据文件带版本标记（archtype-data），多了 DATA-MANIFEST；VERSION 全用点分隔（2026.11.14.6）。
 # 7：占位词频换成语料词频（data/placeholder-freq.tsv）。
 # 8：热词表加词（箱唛，#232）。
-REV=8
+# 9：lexicon.tsv 改用 compact-v1 紧凑格式，words.lm 改用 WTLM v2（i8）量化紧凑格式。
+REV=9
 VERSION="${DATE//-/.}.$REV"
 echo "$VERSION" > "$OUT/VERSION"
 # 版本标记：插在第一行注释后面（插件和设置界面按它认用户目录里的旧副本，见 docs/DATA.md）
@@ -234,14 +246,15 @@ cat > "$OUT/SOURCE.txt" <<EOF
 lexicon.tsv 由 ArchType 的 tools/rime2tsv.py 转换自 rime_ice.dict.yaml 及其 import_tables，
 另从 cn_dicts/41448.dict.yaml（大字表）补了词库里没有的单字读音（频次记 0.7~0.9），
 再用 tools/add_hotwords.py 合进 ArchType 的热词表 data/hotwords.tsv、按 data/rime-ice-freq.tsv 修正几个常用词的词频、
-去掉 data/blocklist.tsv 里的错条目；
+去掉 data/blocklist.tsv 里的错条目，再由 tools/compact-lexicon.py 转为无损紧凑格式（compact-v1）；
 english.txt 是 en_dicts/en.dict.yaml 与 en_dicts/en_ext.dict.yaml 原样拼接。
 ${CORPUS_NOTE}${PLACEHOLDER_NOTE}
 words.lm 是 ArchType 的词级语言模型，由 archtype-lmbuild 从下列语料统计生成，许可证 CC BY-SA 4.0：
   LCCC（https://huggingface.co/datasets/thu-coai/lccc，清华大学 CoAI 组，MIT）
   中文维基百科（https://zh.wikipedia.org/，CC BY-SA 4.0）
 下载地址：$LM_URL
-sha256：$LM_SHA256
+原始 v1 sha256：$LM_SHA256
+打包后 WTLM v2（i8）sha256：$LM_V2_SHA256
 ${NNLM_NOTE}
 各数据文件的版本（文件头的 archtype-data 标记）和 sha256 见同一目录（安装包里是 /usr/share/archtype）的 DATA-MANIFEST。
 EOF
