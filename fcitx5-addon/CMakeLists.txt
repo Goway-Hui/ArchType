@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 默认从根 Cargo.toml 的 [workspace.package] 读取版本号，避免未传 -DARCHTYPE_VERSION 时版本号滞后
-set(_archtype_default_version "0.9.6")
+set(_archtype_default_version "0.9.7")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml")
     file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml" _cargo_ver_lines
          REGEX "^version = \"[0-9]+\\.[0-9]+\\.[0-9]+")

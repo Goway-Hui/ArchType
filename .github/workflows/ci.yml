@@ -1011,10 +1011,10 @@ jobs:
           cat > notes.md <<EOF
           ## 这一版要注意
 
-          - **Windows 端候选框与全链路图标重做**：候选框改用 Direct2D + DirectWrite 重绘，支持 Win11 圆角与阴影、浅色/深色主题自动跟随、彩色 Emoji、鼠标悬停与滚轮翻页、文本溢出省略及模式切换浮条；补齐 MSI、设置窗口、开始菜单快捷方式与任务栏语言栏（中/英/译）图标。
-          - **Windows 端 TSF 核心与功能补齐**：移除全局键盘钩子改走标准 TSF 按键流，修复多进程线程安全与热重载、补齐 32 位应用 TSF 分类注册与预编辑下划线属性；完整支持互译展示、表情面板/工具栏/数字小键盘/CapsLock/菜单语音键、上下文自动配对、分段选词预编辑、密码框防护、剪贴板历史、多模式 IPC 与 UAC 提权更新，并保护卸载或停用时不再误删系统中文语言键。
-          - **Windows 设置界面修复**：清理 Windows 端设置页中误显示的 Linux / fcitx5 条目，改用纯 Rust MD5 与无黑框子进程调用，修复下载校验、离线翻译加载、Beta 计划开关与 \`~/\` 路径展开。
-          - **官网、设置页与文档**：新增 GitHub Pages 静态产品官网与自动部署工作流；补齐 \`archtype-config --page\` 全页直达与首帧宽度布局，更新全部 8 页设置高清截图；移除全部 Telegram 相关信息，并在 README 补充 Linux 微信沙箱版候选框主题同步说明。
+          - **全栈审计安全与稳定性加固**：核心语言模型（\`words.lm\` / \`nnlm.bin\`）与离线语音解析补齐边界与溢出校验，用户词库与学习历史支持加载失败自动备份（\`.bad-*\`）和多线程安全热重载；词库包解压前校验拒绝符号链接/设备文件，更新检查统一使用完整 SemVer 预发布比较并过滤数据 tag。
+          - **macOS 原生外壳修复与功能补齐**：修复 \`TISInputSourceRef\` UAF、\`NSTimer\` 循环引用与退出刷盘；恢复工具栏/表情/联想/翻译面板显示与点击，接入表情/切换/互译快捷键、光标周围上下文、\`VoiceCopy=True\` 剪贴板复制、翻页箭头与屏幕边界裁剪，并消除 \`Shift\` 组合键误切中英。
+          - **Windows、Linux 浮层与设置界面优化**：升级图形设置界面框架至 **NSH v0.8.1**，同时移除 Linux 安装包未使用的 WebKitGTK/GStreamer 运行时依赖；修复 Windows \`CanIncludeInClipboardHistory\` 误判导致的剪贴板丢失、\`Shift\` 组合键/重复键误切、MSI 同版本重装与 32/64 位 TSF 分类注册，以及 Linux GTK4 语音浮层点击穿透与帧回调空转。
+          - **开源合规与文档**：仓库根目录补齐 \`LICENSE-MIT\` / \`LICENSE-APACHE\` 并在 Windows MSI 中随包分发全部开源许可证与数据来源声明；修正官网安装命令与无障碍交互，以及全套安装/配置/移植文档中的过时条目。
 
           ## 安装（Windows、macOS、Ubuntu / Debian、deepin、Arch Linux、Fedora、NixOS）
 
