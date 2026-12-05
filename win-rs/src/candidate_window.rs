@@ -90,6 +90,7 @@ struct D2dFactories {
 #[derive(Default)]
 struct ThemeCache {
     dark: bool,
+    pink: bool,
     checked_at: Option<Instant>,
 }
 
@@ -106,29 +107,48 @@ struct Palette {
 }
 
 impl Palette {
-    fn for_theme(dark: bool) -> Self {
-        if dark {
-            Self {
-                bg: (0x1E, 0x22, 0x2B),
-                border: (0x34, 0x3B, 0x4A),
-                text: (0xF1, 0xF5, 0xF9),
-                muted: (0x94, 0xA3, 0xB8),
-                accent: (0x3B, 0x7B, 0xFF),
+    fn for_theme(dark: bool, pink: bool) -> Self {
+        match (dark, pink) {
+            (true, true) => Self {
+                bg: (0x25, 0x1B, 0x21),
+                border: (0x3B, 0x2B, 0x34),
+                text: (0xF7, 0xEE, 0xF2),
+                muted: (0xA6, 0x8E, 0x9B),
+                accent: (0xF4, 0x72, 0x9C),
+                on_accent: (0xFF, 0xFF, 0xFF),
+                on_accent_muted: (0xFF, 0xD6, 0xE5),
+                hover: (0x35, 0x24, 0x2E),
+            },
+            (false, true) => Self {
+                bg: (0xFF, 0xFF, 0xFF),
+                border: (0xF1, 0xE2, 0xE8),
+                text: (0x26, 0x18, 0x20),
+                muted: (0x7C, 0x66, 0x72),
+                accent: (0xE5, 0x53, 0x81),
+                on_accent: (0xFF, 0xFF, 0xFF),
+                on_accent_muted: (0xFF, 0xE0, 0xEA),
+                hover: (0xFC, 0xEB, 0xF1),
+            },
+            (true, false) => Self {
+                bg: (0x1B, 0x22, 0x2E),
+                border: (0x2A, 0x34, 0x46),
+                text: (0xEC, 0xF1, 0xF8),
+                muted: (0x8C, 0x9A, 0xB0),
+                accent: (0x4B, 0x8B, 0xFF),
                 on_accent: (0xFF, 0xFF, 0xFF),
                 on_accent_muted: (0xDB, 0xEA, 0xFE),
-                hover: (0x2A, 0x31, 0x40),
-            }
-        } else {
-            Self {
+                hover: (0x22, 0x2B, 0x3A),
+            },
+            (false, false) => Self {
                 bg: (0xFF, 0xFF, 0xFF),
-                border: (0xDC, 0xE2, 0xEC),
-                text: (0x1E, 0x24, 0x30),
-                muted: (0x6B, 0x72, 0x80),
+                border: (0xE2, 0xE8, 0xF2),
+                text: (0x15, 0x1D, 0x2B),
+                muted: (0x62, 0x70, 0x86),
                 accent: (0x2F, 0x6F, 0xED),
                 on_accent: (0xFF, 0xFF, 0xFF),
                 on_accent_muted: (0xDC, 0xE8, 0xFF),
-                hover: (0xEE, 0xF4, 0xFF),
-            }
+                hover: (0xEA, 0xF1, 0xFE),
+            },
         }
     }
 }
@@ -158,6 +178,7 @@ struct CandidateWindow {
     layout: Layout,
     scale: f64,
     dark: bool,
+    pink: bool,
     hovered: Option<Hit>,
     tracking_mouse: bool,
     on_action: Option<Box<dyn Fn(CandidateAction)>>,
@@ -169,6 +190,7 @@ struct ModeToast {
     label: String,
     scale: f64,
     dark: bool,
+    pink: bool,
 }
 
 fn empty_layout() -> Layout {
@@ -201,38 +223,41 @@ fn ensure_factories() -> Option<D2dFactories> {
     })
 }
 
-/// 判断候选框是否应使用深色主题：优先读 `%APPDATA%\ArchType\state.json` 的 `candidateShade`，
-/// 为 `"system"` 或未设时跟随 Windows 系统深浅色（`AppsUseLightTheme`）。
-fn is_dark_theme() -> bool {
+/// 判断候选框的深浅与蓝/粉配色：读 `%APPDATA%\ArchType\state.json` 的 `candidateShade` 与 `palette`，
+/// 深浅未设或为 `"system"` 时跟随 Windows 系统深浅色（`AppsUseLightTheme`）。
+fn current_theme() -> (bool, bool) {
     THEME_CACHE.with(|slot| {
         let mut cache = slot.borrow_mut();
         if let Some(t) = cache.checked_at {
             if t.elapsed() < Duration::from_millis(800) {
-                return cache.dark;
+                return (cache.dark, cache.pink);
             }
         }
-        let dark = read_candidate_shade().unwrap_or_else(windows_system_dark);
+        let text = std::fs::read_to_string(crate::paths::support_dir().join("state.json"))
+            .unwrap_or_default();
+        let dark = parse_state_str(&text, "candidateShade")
+            .and_then(|v| match v {
+                "dark" => Some(true),
+                "light" => Some(false),
+                _ => None,
+            })
+            .unwrap_or_else(windows_system_dark);
+        let pink = parse_state_str(&text, "palette") == Some("pink");
         cache.dark = dark;
+        cache.pink = pink;
         cache.checked_at = Some(Instant::now());
-        dark
+        (dark, pink)
     })
 }
 
-fn read_candidate_shade() -> Option<bool> {
-    let path = crate::paths::support_dir().join("state.json");
-    let text = std::fs::read_to_string(path).ok()?;
-    // state.json 很小，简单解析 candidateShade 字段（避免引入 serde_json 依赖）
-    let key = "\"candidateShade\"";
-    let idx = text.find(key)?;
-    let after = text[idx + key.len()..].trim_start();
+fn parse_state_str<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let idx = text.find(&needle)?;
+    let after = text[idx + needle.len()..].trim_start();
     let after = after.strip_prefix(':')?.trim_start();
     let rest = after.strip_prefix('"')?;
     let end = rest.find('"')?;
-    match &rest[..end] {
-        "dark" => Some(true),
-        "light" => Some(false),
-        _ => None,
-    }
+    Some(&rest[..end])
 }
 
 fn windows_system_dark() -> bool {
@@ -299,7 +324,7 @@ fn monitor_work_and_scale(caret: RECT, fallback_hwnd: HWND) -> ((i32, i32, i32, 
 }
 
 pub fn show(page: &Page, caret: RECT, on_action: Box<dyn Fn(CandidateAction)>) {
-    let dark = is_dark_theme();
+    let (dark, pink) = current_theme();
     let factories = ensure_factories();
 
     // 在释放 WINDOW 的 RefCell 借用后再调 SetWindowPos / InvalidateRect，
@@ -315,6 +340,7 @@ pub fn show(page: &Page, caret: RECT, on_action: Box<dyn Fn(CandidateAction)>) {
                 layout: empty_layout(),
                 scale: 1.0,
                 dark,
+                pink,
                 hovered: None,
                 tracking_mouse: false,
                 on_action: None,
@@ -335,6 +361,7 @@ pub fn show(page: &Page, caret: RECT, on_action: Box<dyn Fn(CandidateAction)>) {
         window.layout = computed;
         window.scale = scale;
         window.dark = dark;
+        window.pink = pink;
         window.hovered = None;
         window.on_action = Some(on_action);
 
@@ -403,7 +430,7 @@ pub fn show_mode_toast(label: &str, caret: RECT) {
     if label.is_empty() {
         return;
     }
-    let dark = is_dark_theme();
+    let (dark, pink) = current_theme();
     let placement = TOAST.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_none() {
@@ -414,6 +441,7 @@ pub fn show_mode_toast(label: &str, caret: RECT) {
                 label: String::new(),
                 scale: 1.0,
                 dark,
+                pink,
             });
         }
         let toast = slot.as_mut().unwrap();
@@ -421,6 +449,7 @@ pub fn show_mode_toast(label: &str, caret: RECT) {
         toast.label = label.to_string();
         toast.scale = scale;
         toast.dark = dark;
+        toast.pink = pink;
 
         let width = (38.0 * scale).ceil() as i32;
         let height = (34.0 * scale).ceil() as i32;
@@ -794,7 +823,7 @@ fn paint_d2d(window: &mut CandidateWindow, ctx: &D2dFactories) -> bool {
         };
         let w_dip = pw as f32 / window.scale as f32;
         let h_dip = ph as f32 / window.scale as f32;
-        let pal = Palette::for_theme(window.dark);
+        let pal = Palette::for_theme(window.dark, window.pink);
 
         let main_dip = pt_to_dip(window.page.font_size) as f32;
         let label_dip = pt_to_dip(window.page.font_size * LABEL_SCALE) as f32;
@@ -1056,7 +1085,7 @@ fn paint_toast(toast: &mut ModeToast) {
             {
                 let w_dip = pw as f32 / toast.scale as f32;
                 let h_dip = ph as f32 / toast.scale as f32;
-                let pal = Palette::for_theme(toast.dark);
+                let pal = Palette::for_theme(toast.dark, toast.pink);
                 if let (Some(fmt), Ok(brush_text), Ok(brush_border)) = (
                     make_text_format(&ctx.dwrite, 16.0, true),
                     rt.CreateSolidColorBrush(&d2d_color(pal.on_accent, 1.0), None),
@@ -1105,7 +1134,7 @@ fn paint_toast(toast: &mut ModeToast) {
         let hdc = BeginPaint(toast.hwnd, &mut ps);
         let mut rect = RECT::default();
         let _ = GetClientRect(toast.hwnd, &mut rect);
-        let pal = Palette::for_theme(toast.dark);
+        let pal = Palette::for_theme(toast.dark, toast.pink);
         let bg = CreateSolidBrush(colorref(pal.accent));
         let _ = FillRect(hdc, &rect, bg);
         let _ = DeleteObject(HGDIOBJ(bg.0));
@@ -1137,7 +1166,7 @@ fn paint_gdi(window: &CandidateWindow) {
         let _ = GetClientRect(window.hwnd, &mut rect);
         let width = (rect.right - rect.left).max(1);
         let height = (rect.bottom - rect.top).max(1);
-        let pal = Palette::for_theme(window.dark);
+        let pal = Palette::for_theme(window.dark, window.pink);
 
         let mem = CreateCompatibleDC(hdc);
         let bitmap = CreateCompatibleBitmap(hdc, width, height);

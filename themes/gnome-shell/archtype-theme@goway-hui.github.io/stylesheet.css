@@ -35,10 +35,15 @@
 /* 语音输入浮条（voice.js），配色和尺寸照宣传片 */
 .archtype-voice-pill {
   background-color: #ffffff;
-  border: 1.5px solid #dce3df;
+  border: 1.5px solid #e2e8f2;
   border-radius: 14px;
-  box-shadow: 0 4px 18px 0 rgba(29, 35, 33, 0.16);
+  box-shadow: 0 4px 18px 0 rgba(21, 29, 43, 0.14);
   padding: 3px 16px 3px 4px;
+}
+
+.archtype-voice-pill.archtype-voice-pink {
+  border-color: #f1e2e8;
+  box-shadow: 0 4px 18px 0 rgba(229, 83, 129, 0.16);
 }
 
 .archtype-voice-mic {

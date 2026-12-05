@@ -24,6 +24,7 @@ const STATE_DONE = 3;
 const STATE_ERROR = 4;
 
 const BLUE = [47 / 255, 111 / 255, 237 / 255];
+const PINK = [229 / 255, 83 / 255, 129 / 255];
 
 // 浮条里的尺寸（逻辑像素，跟着 GNOME 的缩放走）
 const MIC_SIZE = 46;          // 话筒那块的宽高
@@ -78,6 +79,8 @@ export class VoiceOverlay {
         this._lastFrame = 0;
         this._t = 0;
         this._hideTimeout = 0;
+        this._pink = false;
+        this._paletteCheckedUs = 0;
 
         this._build();
 
@@ -208,6 +211,7 @@ export class VoiceOverlay {
             this._caretOn = false;
         }
 
+        this._refreshPalette();
         this._show();
         this._place(false);
         if (state === STATE_DONE)
@@ -413,6 +417,35 @@ export class VoiceOverlay {
         return this._level * (0.25 + 0.75 * syl) * v;
     }
 
+    _refreshPalette() {
+        const now = GLib.get_monotonic_time();
+        if (this._paletteCheckedUs && now - this._paletteCheckedUs < 1_000_000)
+            return;
+        this._paletteCheckedUs = now;
+        let pink = false;
+        try {
+            const path = GLib.build_filenamev([GLib.get_user_config_dir(), 'archtype', 'state.json']);
+            const [ok, bytes] = GLib.file_get_contents(path);
+            if (ok && bytes) {
+                const text = new TextDecoder().decode(bytes);
+                pink = JSON.parse(text)?.palette === 'pink';
+            }
+        } catch {
+            // 读不到或无此字段时保持默认蓝白
+        }
+        this._pink = pink;
+        if (this._pill) {
+            if (pink)
+                this._pill.add_style_class_name('archtype-voice-pink');
+            else
+                this._pill.remove_style_class_name('archtype-voice-pink');
+        }
+    }
+
+    _accent() {
+        return this._pink ? PINK : BLUE;
+    }
+
     // ── 画 ──────────────────────────────────────────────────────────────
     _paintMic(area) {
         const cr = area.get_context();
@@ -420,11 +453,12 @@ export class VoiceOverlay {
         const k = h / MIC_SIZE;
         cr.scale(k, k);
         const cx = MIC_SIZE / 2, cy = MIC_SIZE / 2;
+        const accent = this._accent();
         // 光晕：说话越大声越大
-        cr.setSourceRGBA(...BLUE, 0.16);
+        cr.setSourceRGBA(...accent, 0.16);
         cr.arc(cx, cy, mix(HALO_R0, HALO_R1, this._level), 0, 2 * Math.PI);
         cr.fill();
-        cr.setSourceRGBA(...BLUE, 1);
+        cr.setSourceRGBA(...accent, 1);
         cr.arc(cx, cy, MIC_R, 0, 2 * Math.PI);
         cr.fill();
         // 白色话筒：头、托、柄
@@ -447,7 +481,7 @@ export class VoiceOverlay {
         const k = h / BARS_H;
         cr.scale(k, k);
         const env = this._state === STATE_LISTENING ? this._level : 0;
-        cr.setSourceRGBA(...BLUE, 0.55 + 0.45 * env);
+        cr.setSourceRGBA(...this._accent(), 0.55 + 0.45 * env);
         for (let i = 0; i < BAR_COUNT; i++) {
             const bh = mix(BAR_MIN, BAR_MAX, clamp(this._bars[i], 0, 1));
             roundedRect(cr, i * BAR_PITCH, (BARS_H - bh) / 2, BAR_W, bh, BAR_W / 2);
@@ -487,7 +521,7 @@ export class VoiceOverlay {
         const cr = area.get_context();
         const [, h] = area.get_surface_size();
         const kS = this._caretK;
-        cr.setSourceRGBA(...BLUE, 1);
+        cr.setSourceRGBA(...this._accent(), 1);
         for (let i = 0; i < 5; i++) {
             const full = g.ch * mix(0.3, 1.55, clamp(this._caretBars[i], 0, 1));
             const bh = mix(g.ch, full, kS);

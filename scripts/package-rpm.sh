@@ -208,6 +208,8 @@ sed -i 's|^Exec=.*|Exec=archtype-settings|' %{buildroot}%{_datadir}/applications
 %{_datadir}/fcitx5/inputmethod/archtype.conf
 %{_datadir}/fcitx5/themes/archtype/
 %{_datadir}/fcitx5/themes/archtype-dark/
+%{_datadir}/fcitx5/themes/archtype-pink/
+%{_datadir}/fcitx5/themes/archtype-pink-dark/
 %{_datadir}/gnome-shell/extensions/archtype-theme@goway-hui.github.io/
 %{_datadir}/applications/io.github.GowayHui.ArchType.Config.desktop
 %{_datadir}/icons/hicolor/*/apps/archtype.*

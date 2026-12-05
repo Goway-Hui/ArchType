@@ -470,6 +470,62 @@ export function ProgressBar(props: { percent: number | null; phase?: number }) {
   );
 }
 
+export function PaletteChip(props: {
+  label: string;
+  dotColor: string;
+  softColor: string;
+  selected: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <View
+      onPress={props.onPress}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 7,
+        paddingLeft: 10,
+        paddingRight: 12,
+        paddingTop: 6,
+        paddingBottom: 6,
+        borderRadius: 9,
+        borderWidth: 1,
+        borderColor: props.selected ? ui().accent : ui().border,
+        backgroundColor: props.selected ? ui().accentSoft : ui().card,
+      }}
+    >
+      <View
+        style={{
+          width: 16,
+          height: 16,
+          borderRadius: 8,
+          backgroundColor: props.softColor,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <View
+          style={{
+            width: 10,
+            height: 10,
+            borderRadius: 5,
+            backgroundColor: props.dotColor,
+          }}
+        />
+      </View>
+      <Text
+        style={{
+          color: props.selected ? ui().accent : ui().text,
+          fontSize: 13,
+          fontWeight: props.selected ? "600" : "500",
+        }}
+      >
+        {props.label}
+      </Text>
+    </View>
+  );
+}
+
 export function Toggle(props: { checked: boolean; disabled?: boolean; onChange: (on: boolean) => void }) {
   return (
     <Switch

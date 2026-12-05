@@ -7,9 +7,14 @@ command -v rsvg-convert >/dev/null || { echo "需要 rsvg-convert（apt install 
 render() { # <svg 名> <主题目录> <png 名>
   rsvg-convert "src/$1.svg" -o "fcitx5/$2/$3.png"
 }
-for theme in archtype archtype-dark; do
+for theme in archtype archtype-dark archtype-pink archtype-pink-dark; do
   mkdir -p "fcitx5/$theme"
-  s=""; [[ $theme == *-dark ]] && s="-dark"
+  s=""
+  case "$theme" in
+    archtype-dark) s="-dark" ;;
+    archtype-pink) s="-pink" ;;
+    archtype-pink-dark) s="-pink-dark" ;;
+  esac
   render "panel$s" "$theme" panel
   render "highlight$s" "$theme" highlight
   render "prev$s" "$theme" prev
@@ -17,4 +22,4 @@ for theme in archtype archtype-dark; do
   render "arrow$s" "$theme" arrow
   render "radio$s" "$theme" radio
 done
-echo "已生成 fcitx5/archtype、fcitx5/archtype-dark 的图片"
+echo "已生成 fcitx5/archtype、archtype-dark、archtype-pink、archtype-pink-dark 的图片"

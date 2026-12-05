@@ -40,14 +40,19 @@ enum {
 #define HALO_R1 22.5
 
 static const double BLUE[3] = {47.0 / 255.0, 111.0 / 255.0, 237.0 / 255.0};
+static const double PINK[3] = {229.0 / 255.0, 83.0 / 255.0, 129.0 / 255.0};
 
 typedef struct {
     GtkApplication *app;
     GtkWindow *win;
 
+    GtkWidget *pill;
     GtkWidget *mic;
     GtkWidget *label;
     GtkWidget *wave;
+
+    gboolean pink;
+    gint64 palette_checked_us;
 
     guint32 state;
     char label_text[256];
@@ -93,20 +98,68 @@ static double level_to_voice(int level) {
     return clampd(1.6 * pow(v, 0.9), 0, 1);
 }
 
+/// 读取 ~/.config/archtype/state.json 的 "palette" 字段（1 秒缓存），支持蓝白/粉白实时切换。
+static void refresh_palette(Overlay *o) {
+    gint64 now = g_get_monotonic_time();
+    if (o->palette_checked_us && now - o->palette_checked_us < G_USEC_PER_SEC) {
+        return;
+    }
+    o->palette_checked_us = now;
+
+    gboolean pink = FALSE;
+    const char *cfg = g_get_user_config_dir();
+    if (cfg && *cfg) {
+        char *path = g_build_filename(cfg, "archtype", "state.json", NULL);
+        char *contents = NULL;
+        if (g_file_get_contents(path, &contents, NULL, NULL) && contents) {
+            const char *p = strstr(contents, "\"palette\"");
+            if (p) {
+                p += strlen("\"palette\"");
+                while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+                if (*p == ':') {
+                    p++;
+                    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+                    if (strncmp(p, "\"pink\"", 6) == 0) {
+                        pink = TRUE;
+                    }
+                }
+            }
+            g_free(contents);
+        }
+        g_free(path);
+    }
+    o->pink = pink;
+    if (o->pill) {
+        if (pink) {
+            gtk_widget_add_css_class(o->pill, "pink");
+        } else {
+            gtk_widget_remove_css_class(o->pill, "pink");
+        }
+    }
+    if (o->label) {
+        if (pink) {
+            gtk_widget_add_css_class(o->label, "pink");
+        } else {
+            gtk_widget_remove_css_class(o->label, "pink");
+        }
+    }
+}
+
 static void draw_mic(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data) {
     (void)area;
     (void)width;
     Overlay *o = data;
+    const double *accent = o->pink ? PINK : BLUE;
     double k = height / MIC_SIZE;
     cairo_scale(cr, k, k);
     double cx = MIC_SIZE / 2, cy = MIC_SIZE / 2;
 
-    cairo_set_source_rgba(cr, BLUE[0], BLUE[1], BLUE[2],
+    cairo_set_source_rgba(cr, accent[0], accent[1], accent[2],
                           0.16);
     cairo_arc(cr, cx, cy, HALO_R0 + (HALO_R1 - HALO_R0) * o->level_smooth, 0, 2 * M_PI);
     cairo_fill(cr);
 
-    cairo_set_source_rgb(cr, BLUE[0], BLUE[1], BLUE[2]);
+    cairo_set_source_rgb(cr, accent[0], accent[1], accent[2]);
     cairo_arc(cr, cx, cy, MIC_R, 0, 2 * M_PI);
     cairo_fill(cr);
 
@@ -127,10 +180,11 @@ static void draw_wave(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
     (void)area;
     (void)width;
     Overlay *o = data;
+    const double *accent = o->pink ? PINK : BLUE;
     double k = height / BARS_H;
     cairo_scale(cr, k, k);
     double env = o->state == ST_LISTENING ? o->level_smooth : 0;
-    cairo_set_source_rgba(cr, BLUE[0], BLUE[1], BLUE[2], 0.55 + 0.45 * env);
+    cairo_set_source_rgba(cr, accent[0], accent[1], accent[2], 0.55 + 0.45 * env);
     for (int i = 0; i < BAR_COUNT; i++) {
         double bh = BAR_MIN + (BAR_MAX - BAR_MIN) * clampd(o->bars[i], 0, 1);
         rounded_rect(cr, i * BAR_PITCH, (BARS_H - bh) / 2, BAR_W, bh, BAR_W / 2);
@@ -383,6 +437,7 @@ static void on_state(Overlay *o, guint32 state, const char *label, int level,
     }
 
     o->level_target = state == ST_LISTENING ? level_to_voice(level) : 0;
+    refresh_palette(o);
 
     gtk_widget_set_visible(GTK_WIDGET(o->win), TRUE);
     apply_click_through(GTK_WIDGET(o->win), NULL);
@@ -454,6 +509,7 @@ static void activate(GtkApplication *app, gpointer data) {
     gtk_widget_set_overflow(GTK_WIDGET(o->win), GTK_OVERFLOW_HIDDEN);
 
     GtkWidget *pill = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    o->pill = pill;
     gtk_widget_add_css_class(pill, "archtype-voice-pill");
 
     o->mic = gtk_drawing_area_new();
@@ -496,17 +552,22 @@ static void activate(GtkApplication *app, gpointer data) {
         "}"
         ".archtype-voice-pill {"
         "  background-color: #ffffff;"
-        "  border: 1.5px solid #dce3df;"
+        "  border: 1.5px solid #e2e8f2;"
         "  border-radius: 14px;"
-        "  box-shadow: 0 4px 18px 0 rgba(29, 35, 33, 0.16);"
+        "  box-shadow: 0 4px 18px 0 rgba(21, 29, 43, 0.14);"
         "  padding: 3px 16px 3px 4px;"
         "}"
+        ".archtype-voice-pill.pink {"
+        "  border-color: #f1e2e8;"
+        "  box-shadow: 0 4px 18px 0 rgba(229, 83, 129, 0.16);"
+        "}"
         ".archtype-voice-label {"
-        "  color: #1d2321;"
+        "  color: #151d2b;"
         "  font-size: 15px;"
         "  font-weight: 500;"
         "  margin-left: 4px;"
         "}"
+        ".archtype-voice-label.pink { color: #261820; }"
         ".archtype-voice-label.error { color: #e5484d; }"
         ".archtype-voice-wave { margin-left: 18px; }");
     gtk_style_context_add_provider_for_display(gtk_widget_get_display(GTK_WIDGET(o->win)),

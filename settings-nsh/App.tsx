@@ -15,7 +15,7 @@ import refreshIcon from "./icons/refresh-cw.svg";
 import { AlertDialog, Button, Input, Popover, Select, Switch, TextView } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import { Config } from "archtype/native";
-import { ui } from "./theme";
+import { palette, setPalette, ui, type PaletteId } from "./theme";
 import {
   BarRow, KeyCap, KeyChip, Metric, RatioChart, formatNumber, heatColor, kindColors, sourceColors,
 } from "./charts";
@@ -24,6 +24,7 @@ import {
   Card,
   Divider,
   InputBox,
+  PaletteChip,
   ProgressBar,
   RadioDot,
   Row,
@@ -37,7 +38,8 @@ import {
   WindowButton,
 } from "./ui";
 import {
-  BILIBILI_URL, arrowKeyItems, biliModelItems, candidateShadeItems, emojiKeyItems, engineOf,
+  BILIBILI_URL, arrowKeyItems, biliModelItems, candidateShadeItems, candidateThemeItems,
+  emojiKeyItems, engineOf,
   fuzzyGroups, initialModeItems, issuesUrl, layoutItems, macEmojiKeyItems, micDeviceChoices,
   providerIndexOf, providerItems, punctStyleItems, selectKeyItems, shiftItems, shuangpinItems,
   themeItems, tips, toggleKeyItems, translateEngineItems, translateEngineNotes,
@@ -544,10 +546,14 @@ function App() {
       : 9,
   );
   const theme = signal(Config.stateGet("theme") || "system");
-  const blue = signal(
-    (Config.classicuiGet("Theme") || "").startsWith("archtype")
-      || (Config.classicuiGet("DarkTheme") || "").startsWith("archtype"),
-  );
+  const detectCandidateTheme = (): "blue" | "pink" | "default" => {
+    const t = Config.classicuiGet("Theme") || "";
+    const d = Config.classicuiGet("DarkTheme") || "";
+    if (t.startsWith("archtype-pink") || d.startsWith("archtype-pink")) return "pink";
+    if (t.startsWith("archtype") || d.startsWith("archtype")) return "blue";
+    return "default";
+  };
+  const candidateTheme = signal<"blue" | "pink" | "default">(detectCandidateTheme());
   // 候选框自己的深浅色,和设置界面的主题互不影响。
   const candidateShade = signal(Config.stateGet("candidateShade") || "system");
   const fontSize = signal(Number(Config.fontSize() || "10"));
@@ -1277,18 +1283,25 @@ function App() {
   };
 
   // fcitx5 按系统的深浅挑 Theme / DarkTheme 其中之一;把两个都写成同一套就等于钉死。
-  const applyCandidateTheme = () => {
-    const light = blue() ? "archtype" : "default";
-    const dark = blue() ? "archtype-dark" : "default-dark";
+  const applyCandidateTheme = (kind = candidateTheme()) => {
+    const light =
+      kind === "pink" ? "archtype-pink" : kind === "blue" ? "archtype" : "default";
+    const dark =
+      kind === "pink" ? "archtype-pink-dark" : kind === "blue" ? "archtype-dark" : "default-dark";
     const shade = candidateShade();
     Config.classicuiSet("Theme", shade === "dark" ? dark : light);
     Config.classicuiSet("DarkTheme", shade === "light" ? light : dark);
     Config.restartFcitx();
   };
 
-  const applyBlue = (on: boolean) => {
-    blue.set(on);
-    applyCandidateTheme();
+  const applyPalette = (next: PaletteId) => {
+    setPalette(next);
+    Config.stateSet("palette", next);
+    // Linux 上若当前正在使用 ArchType 候选框主题，随界面配色一起切到对应的蓝白 / 粉白主题
+    if (isLinux && candidateTheme() !== "default" && candidateTheme() !== next) {
+      candidateTheme.set(next);
+      applyCandidateTheme(next);
+    }
   };
 
   return (
@@ -1602,9 +1615,43 @@ function App() {
                       onChange={(value) => applyTheme(value)}
                     />
                   </Row>
+                  <Row
+                    divided
+                    title="界面配色"
+                    subtitle={
+                      isLinux
+                        ? "蓝白 / 粉白，同时作用于设置界面、候选框与语音浮条"
+                        : "蓝白 / 粉白，同时作用于设置界面与候选框"
+                    }
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <PaletteChip
+                        label="蓝白"
+                        dotColor="#2F6FED"
+                        softColor="#E8F0FC"
+                        selected={palette() === "blue"}
+                        onPress={() => applyPalette("blue")}
+                      />
+                      <PaletteChip
+                        label="粉白"
+                        dotColor="#E55381"
+                        softColor="#FBEAF0"
+                        selected={palette() === "pink"}
+                        onPress={() => applyPalette("pink")}
+                      />
+                    </View>
+                  </Row>
                   {isLinux ? (
-                    <Row divided title="ArchType 蓝色主题" subtitle="选中的词是 ArchType 蓝，深色模式自动换深色版">
-                      <Toggle checked={blue()} onChange={(on) => applyBlue(on)} />
+                    <Row divided title="候选框主题" subtitle="选中的词使用 ArchType 配色，深色模式自动换深色版">
+                      <SelectBox
+                        items={candidateThemeItems}
+                        value={candidateTheme()}
+                        onChange={(value) => {
+                          const next = value === "pink" ? "pink" : value === "blue" ? "blue" : "default";
+                          candidateTheme.set(next);
+                          applyCandidateTheme(next);
+                        }}
+                      />
                     </Row>
                   ) : null}
                   {!isMac ? (
@@ -3085,10 +3132,12 @@ function App() {
   );
 }
 
-// 启动时就应用保存的主题:否则 colorScheme 还是系统的,配置里的浅色要手动切一次才对。
+// 启动时就应用保存的主题与配色:否则 colorScheme / palette 还是默认值。
 {
   const saved = Config.stateGet("theme") || "system";
   setColorScheme(schemeOf(saved));
+  const savedPalette = Config.stateGet("palette");
+  setPalette(savedPalette === "pink" ? "pink" : "blue");
 }
 
 mount(App);

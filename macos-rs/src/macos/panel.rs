@@ -4,6 +4,7 @@
 //! 这里只做 macOS 的文字测量与绘制。
 
 use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -126,6 +127,38 @@ impl CandidateView {
     }
 }
 
+thread_local! {
+    static PALETTE_CACHE: RefCell<(bool, Option<Instant>)> = const { RefCell::new((false, None)) };
+}
+
+/// 读 `~/Library/Application Support/ArchType/state.json` 里的 `"palette"` 字段（800ms 缓存）。
+fn is_pink_palette() -> bool {
+    PALETTE_CACHE.with(|slot| {
+        let mut cache = slot.borrow_mut();
+        if let Some(at) = cache.1 {
+            if at.elapsed() < Duration::from_millis(800) {
+                return cache.0;
+            }
+        }
+        let pink = std::env::var_os("HOME")
+            .map(|h| {
+                std::path::PathBuf::from(h).join("Library/Application Support/ArchType/state.json")
+            })
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|text| {
+                text.find("\"palette\"").is_some_and(|idx| {
+                    let after = text[idx + "\"palette\"".len()..].trim_start();
+                    after
+                        .strip_prefix(':')
+                        .map(|s| s.trim_start().starts_with("\"pink\""))
+                        .unwrap_or(false)
+                })
+            });
+        *cache = (pink, Some(Instant::now()));
+        pink
+    })
+}
+
 /// 生成一张属性字典：字体 + 颜色。
 fn attributes(
     font: &NSFont,
@@ -191,6 +224,13 @@ fn draw_page(page: &Page) {
         );
     }
 
+    let pink = is_pink_palette();
+    let accent = if pink {
+        NSColor::colorWithSRGBRed_green_blue_alpha(229.0 / 255.0, 83.0 / 255.0, 129.0 / 255.0, 1.0)
+    } else {
+        NSColor::selectedContentBackgroundColor()
+    };
+
     let pill_h = frame.line_height + PILL_PAD_Y * 2.0;
     for (i, text) in page.texts.iter().enumerate() {
         let (left, top) = frame.positions[i];
@@ -201,7 +241,7 @@ fn draw_page(page: &Page) {
         );
         let selected = page.cursor == Some(i);
         if selected {
-            NSColor::selectedContentBackgroundColor().setFill();
+            accent.setFill();
             NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
                 row,
                 RADIUS - 2.0,

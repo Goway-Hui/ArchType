@@ -32,6 +32,12 @@ export const candidateShadeItems = [
   { value: "dark", title: "深色" },
 ];
 
+export const candidateThemeItems = [
+  { value: "blue", title: "ArchType 蓝白" },
+  { value: "pink", title: "ArchType 粉白" },
+  { value: "default", title: "系统默认" },
+];
+
 export const translateEngineItems = [
   { value: "local", title: "本地翻译（离线）" },
   { value: "bilibili", title: "哔哩哔哩（免费，不用 API Key）" },

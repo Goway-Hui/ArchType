@@ -1,5 +1,5 @@
 // 统计页的图表：热力键盘、比例条、条形图、键位小格、指标块。
-import { colorScheme, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import { ui } from "./theme";
 
 export function formatNumber(value: number): string {
@@ -38,24 +38,10 @@ export function Metric(props: {
 }
 
 export function heatColor(count: number, max: number): string {
-  if (count <= 0 || max <= 0) return colorScheme() === "dark" ? "#232C3B" : "#EEF2F9";
+  const scale = ui().heat;
+  if (count <= 0 || max <= 0) return scale[0];
   const level = Math.max(1, Math.min(4, Math.ceil((count * 4) / max)));
-  if (colorScheme() === "dark") {
-    return [
-      "#232C3B",
-      "rgba(75, 139, 255, 0.22)",
-      "rgba(75, 139, 255, 0.44)",
-      "rgba(75, 139, 255, 0.70)",
-      "#4B8BFF",
-    ][level];
-  }
-  return [
-    "#EEF2F9",
-    "rgba(47, 111, 237, 0.18)",
-    "rgba(47, 111, 237, 0.38)",
-    "rgba(47, 111, 237, 0.64)",
-    "#2F6FED",
-  ][level];
+  return scale[level];
 }
 
 export function KeyCap(props: { label: string; weight: number; count: number; max: number }) {
@@ -77,7 +63,7 @@ export function KeyCap(props: { label: string; weight: number; count: number; ma
     >
       <Text
         style={{
-          color: level >= 3 ? (colorScheme() === "dark" ? "#0B1B33" : "white") : ui().text,
+          color: level >= 3 ? ui().heatOnAccent : ui().text,
           fontSize: 11,
           fontWeight: level >= 3 ? "600" : "500",
         }}
