@@ -35,10 +35,11 @@ use windows::Win32::UI::TextServices::{
     ITfRange, ITfSource, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
     ITfTextInputProcessor_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
     InputScope, GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE,
-    IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET, IS_EMAIL_SMTPEMAILADDRESS, IS_NUMERIC_PASSWORD,
-    IS_NUMERIC_PIN, IS_PASSWORD, IS_URL, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
-    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
-    TF_IAS_NOQUERY, TF_INVALID_COOKIE, TF_SELECTION, TF_SELECTIONSTYLE, TS_SD_READONLY,
+    INSERT_TEXT_AT_SELECTION_FLAGS, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET,
+    IS_EMAIL_SMTPEMAILADDRESS, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_PASSWORD, IS_URL,
+    TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE,
+    TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_INVALID_COOKIE, TF_SELECTION, TF_SELECTIONSTYLE,
+    TS_SD_READONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetWindowLongW, KillTimer, PostMessageW, SetTimer, GWL_STYLE, HWND_MESSAGE,
@@ -1414,6 +1415,18 @@ fn apply_frame(
     }
 }
 
+/// 安全读取当前 TSF 选区（校验 `fetched > 0` 再接管 `ManuallyDrop` 里的 COM 引用，
+/// 避免部分宿主在 `count == 0` 时留有未初始化内容）。
+unsafe fn get_selection_range(context: &ITfContext, ec: u32) -> Result<Option<ITfRange>> {
+    let mut selection: [TF_SELECTION; 1] = std::mem::zeroed();
+    let mut fetched = 0u32;
+    context.GetSelection(ec, 0, &mut selection, &mut fetched)?;
+    if fetched == 0 {
+        return Ok(None);
+    }
+    Ok(std::mem::ManuallyDrop::take(&mut selection[0].range))
+}
+
 /// 安全设置 TSF 选区并释放 `ManuallyDrop<Option<ITfRange>>`，防止 COM 引用泄漏。
 unsafe fn set_selection(context: &ITfContext, ec: u32, range: ITfRange) -> Result<()> {
     let mut selection = [TF_SELECTION {
@@ -1427,6 +1440,36 @@ unsafe fn set_selection(context: &ITfContext, ec: u32, range: ITfRange) -> Resul
     // SetSelection 只借用 range，不会接管所有权，必须显式释放 ManuallyDrop 里的 COM 引用
     drop(std::mem::ManuallyDrop::take(&mut selection[0].range));
     result
+}
+
+/// 折叠选区并根据 `delete_next` / `delta` 调整光标位置。
+unsafe fn finish_selection(
+    context: &ITfContext,
+    ec: u32,
+    range: ITfRange,
+    delta: i32,
+    delete_next: bool,
+) -> Result<()> {
+    // 上屏后始终把选区折叠到末尾，避免新上屏的字保持选中高亮态
+    range.Collapse(ec, TF_ANCHOR_END)?;
+    if delete_next {
+        let mut changed = 0i32;
+        range.ShiftEnd(ec, 1, &mut changed, std::ptr::null())?;
+        if changed != 0 {
+            range.SetText(ec, 0, &[])?;
+        }
+        range.Collapse(ec, TF_ANCHOR_START)?;
+    }
+    if delta < 0 {
+        let mut changed = 0i32;
+        range.ShiftStart(ec, delta, &mut changed, std::ptr::null())?;
+        range.Collapse(ec, TF_ANCHOR_START)?;
+    } else if delta > 0 {
+        let mut changed = 0i32;
+        range.ShiftEnd(ec, delta, &mut changed, std::ptr::null())?;
+        range.Collapse(ec, TF_ANCHOR_END)?;
+    }
+    set_selection(context, ec, range)
 }
 
 /// 给组合范围打上/清除预编辑下划线属性（`GUID_PROP_ATTRIBUTE`）。
@@ -1507,40 +1550,60 @@ impl FrameEditSession {
                 let range = unsafe { composition.GetRange() }?;
                 unsafe {
                     clear_display_attr(&self.context, ec, &range);
-                    range.SetText(ec, 0, text)?;
-                    composition.EndComposition(ec)?;
+                    let set_res = range.SetText(ec, 0, text);
+                    let end_res = composition.EndComposition(ec);
+                    set_res?;
+                    end_res?;
                 }
                 Some(range)
             }
-            None => unsafe {
+            None => {
                 if !text.is_empty() {
-                    let insert: ITfInsertAtSelection = self.context.cast()?;
-                    insert.InsertTextAtSelection(ec, TF_IAS_NOQUERY, text)?;
+                    // 非组合态直接上屏（如中文标点、语音结果）：
+                    // 优先走短生命周期的 StartComposition -> SetText -> EndComposition，与拼音上屏一致：
+                    // 1) 绝不传 TF_IAS_NOQUERY：该标志会让 msctf.dll 给宿主 ITextStoreACP::InsertTextAtSelection
+                    //    传空指针 pacpStart/pacpEnd，未判空的宿主（如微信、部分终端）会直接 0xC0000005 崩溃，
+                    //    且 windows-rs 期望非空 ppRange 会返回 E_POINTER；
+                    // 2) Qt / Chromium / Electron / Windows Terminal 等宿主均完整支持组合提交生命周期。
+                    if let Ok(comp) = start_oneshot_composition(&self.context, ec) {
+                        let range = unsafe { comp.GetRange() };
+                        let set_res = match &range {
+                            Ok(r) => unsafe { r.SetText(ec, 0, text) },
+                            Err(_) => Ok(()),
+                        };
+                        unsafe {
+                            let _ = comp.EndComposition(ec);
+                        }
+                        match (range, set_res) {
+                            (Ok(r), Ok(())) => Some(r),
+                            _ => unsafe { get_selection_range(&self.context, ec).ok().flatten() },
+                        }
+                    } else if let Ok(insert) = self.context.cast::<ITfInsertAtSelection>() {
+                        // 回退：传标志 0（非 TF_IAS_NOQUERY），确保 TSF 给宿主传非空指针并返回有效 ITfRange
+                        match unsafe {
+                            insert.InsertTextAtSelection(
+                                ec,
+                                INSERT_TEXT_AT_SELECTION_FLAGS(0),
+                                text,
+                            )
+                        } {
+                            Ok(r) => Some(r),
+                            Err(_) => unsafe {
+                                get_selection_range(&self.context, ec).ok().flatten()
+                            },
+                        }
+                    } else {
+                        unsafe { get_selection_range(&self.context, ec).ok().flatten() }
+                    }
+                } else {
+                    unsafe { get_selection_range(&self.context, ec).ok().flatten() }
                 }
-                let mut fetched: [TF_SELECTION; 1] = std::mem::zeroed();
-                let mut count = 0u32;
-                self.context.GetSelection(ec, 0, &mut fetched, &mut count)?;
-                std::mem::ManuallyDrop::take(&mut fetched[0].range)
-            },
+            }
         };
         if let Some(range) = selection {
             unsafe {
-                // 上屏后始终把选区折叠到末尾，避免新上屏的字保持选中高亮态
-                range.Collapse(ec, TF_ANCHOR_END)?;
-                if delete_next {
-                    let mut changed = 0i32;
-                    range.ShiftEnd(ec, 1, &mut changed, std::ptr::null())?;
-                    if changed != 0 {
-                        range.SetText(ec, 0, &[])?;
-                    }
-                    range.Collapse(ec, TF_ANCHOR_START)?;
-                }
-                if delta != 0 {
-                    let mut changed = 0i32;
-                    range.ShiftEnd(ec, delta, &mut changed, std::ptr::null())?;
-                    range.Collapse(ec, TF_ANCHOR_END)?;
-                }
-                set_selection(&self.context, ec, range)?;
+                // 文本已上屏后，选区折叠/移动失败也不应中断后续隐藏候选框
+                let _ = finish_selection(&self.context, ec, range, delta, delete_next);
             }
         }
         Ok(())
@@ -1565,25 +1628,8 @@ impl FrameEditSession {
                 self.write_preedit(ec, preedit, *caret)?;
             }
             EditKind::MoveAndDelete(delta, delete_next) => unsafe {
-                let mut fetched: [TF_SELECTION; 1] = std::mem::zeroed();
-                let mut count = 0u32;
-                self.context.GetSelection(ec, 0, &mut fetched, &mut count)?;
-                if let Some(range) = std::mem::ManuallyDrop::take(&mut fetched[0].range) {
-                    range.Collapse(ec, TF_ANCHOR_END)?;
-                    if *delete_next {
-                        let mut changed = 0i32;
-                        range.ShiftEnd(ec, 1, &mut changed, std::ptr::null())?;
-                        if changed != 0 {
-                            range.SetText(ec, 0, &[])?;
-                        }
-                        range.Collapse(ec, TF_ANCHOR_START)?;
-                    }
-                    if *delta != 0 {
-                        let mut changed = 0i32;
-                        range.ShiftEnd(ec, *delta, &mut changed, std::ptr::null())?;
-                        range.Collapse(ec, TF_ANCHOR_END)?;
-                    }
-                    set_selection(&self.context, ec, range)?;
+                if let Some(range) = get_selection_range(&self.context, ec)? {
+                    let _ = finish_selection(&self.context, ec, range, *delta, *delete_next);
                 }
             },
             EditKind::Cancel => {
@@ -1782,10 +1828,7 @@ fn fallback_caret_rect(state: &State) -> windows::Win32::Foundation::RECT {
 /// 光标在屏幕上的矩形（物理像素），候选窗口按它定位（调用后及时释放 `ManuallyDrop` COM 引用）。
 fn caret_rect(context: &ITfContext, ec: u32) -> Result<windows::Win32::Foundation::RECT> {
     unsafe {
-        let mut selection: [TF_SELECTION; 1] = std::mem::zeroed();
-        let mut fetched = 0u32;
-        context.GetSelection(ec, 0, &mut selection, &mut fetched)?;
-        let range = std::mem::ManuallyDrop::take(&mut selection[0].range)
+        let range = get_selection_range(context, ec)?
             .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
         let view = context.GetActiveView()?;
         let mut rect = windows::Win32::Foundation::RECT::default();
@@ -1803,10 +1846,7 @@ fn start_composition(
     ec: u32,
 ) -> Result<ITfComposition> {
     unsafe {
-        let mut selection: [TF_SELECTION; 1] = std::mem::zeroed();
-        let mut fetched = 0u32;
-        context.GetSelection(ec, 0, &mut selection, &mut fetched)?;
-        let range = std::mem::ManuallyDrop::take(&mut selection[0].range)
+        let range = get_selection_range(context, ec)?
             .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
 
         let sink: ITfCompositionSink = CompositionSink {
@@ -1814,10 +1854,20 @@ fn start_composition(
             key,
         }
         .into();
-        state
-            .composition_sinks
-            .borrow_mut()
-            .insert(key, sink.clone());
+        let context_composition: ITfContextComposition = context.cast()?;
+        let composition = context_composition.StartComposition(ec, &range, &sink)?;
+        state.composition_sinks.borrow_mut().insert(key, sink);
+        Ok(composition)
+    }
+}
+
+/// 为非组合态直接上屏（如中文标点、语音结果）开一个一次性组合，
+/// 使用空实现的 `NoopCompositionSink` 避免同步 `OnCompositionTerminated` 回调清空会话状态。
+fn start_oneshot_composition(context: &ITfContext, ec: u32) -> Result<ITfComposition> {
+    unsafe {
+        let range = get_selection_range(context, ec)?
+            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
+        let sink: ITfCompositionSink = NoopCompositionSink.into();
         let context_composition: ITfContextComposition = context.cast()?;
         context_composition.StartComposition(ec, &range, &sink)
     }
@@ -1858,30 +1908,21 @@ impl ITfEditSession_Impl for ProbeContext_Impl {
                 }
 
                 // 3) 选区 InputScope 与光标前后字符
-                let mut selection: [TF_SELECTION; 1] = std::mem::zeroed();
-                let mut fetched = 0u32;
-                if this
-                    .context
-                    .GetSelection(ec, 0, &mut selection, &mut fetched)
-                    .is_ok()
-                {
-                    if let Some(range) = std::mem::ManuallyDrop::take(&mut selection[0].range) {
-                        let (scope_pw, scope_no_space) =
-                            inspect_input_scope(&this.context, ec, &range);
-                        result.sensitive |= scope_pw;
-                        result.no_auto_space |= scope_no_space;
+                if let Ok(Some(range)) = get_selection_range(&this.context, ec) {
+                    let (scope_pw, scope_no_space) = inspect_input_scope(&this.context, ec, &range);
+                    result.sensitive |= scope_pw;
+                    result.no_auto_space |= scope_no_space;
 
-                        // 只有在非只读、非密码且无选中文字（纯插入点）时才读光标前后各一字
-                        let empty = range.IsEmpty(ec).is_ok_and(|b| b.as_bool());
-                        if empty && !result.readonly && !result.sensitive {
-                            if let Ok(before) = read_adjacent_char(&range, ec, false) {
-                                result.prev_char = before;
-                                result.has_surrounding = true;
-                            }
-                            if let Ok(after) = read_adjacent_char(&range, ec, true) {
-                                result.next_char = after;
-                                result.has_next_char = true;
-                            }
+                    // 只有在非只读、非密码且无选中文字（纯插入点）时才读光标前后各一字
+                    let empty = range.IsEmpty(ec).is_ok_and(|b| b.as_bool());
+                    if empty && !result.readonly && !result.sensitive {
+                        if let Ok(before) = read_adjacent_char(&range, ec, false) {
+                            result.prev_char = before;
+                            result.has_surrounding = true;
+                        }
+                        if let Ok(after) = read_adjacent_char(&range, ec, true) {
+                            result.next_char = after;
+                            result.has_next_char = true;
                         }
                     }
                 }
@@ -1958,7 +1999,8 @@ unsafe fn read_adjacent_char(range: &ITfRange, ec: u32, forward: bool) -> Result
     if fetched == 0 {
         return Ok(None);
     }
-    let s = String::from_utf16_lossy(&buf[..fetched as usize]);
+    let len = (fetched as usize).min(buf.len());
+    let s = String::from_utf16_lossy(&buf[..len]);
     Ok(if forward {
         s.chars().next()
     } else {
@@ -2179,6 +2221,20 @@ fn commit_voice(state: &Rc<State>, text: &str) {
     );
 }
 
+/// 一次性组合用的空 `ITfCompositionSink`（直接上屏结束后不重置输入会话）。
+#[implement(ITfCompositionSink)]
+struct NoopCompositionSink;
+
+impl ITfCompositionSink_Impl for NoopCompositionSink_Impl {
+    fn OnCompositionTerminated(
+        &self,
+        _ec: u32,
+        _composition: Option<&ITfComposition>,
+    ) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// 组合被 TSF 外部结束（用户点别处、切走）：清掉组合、重置输入会话并隐藏候选窗。
 #[implement(ITfCompositionSink)]
 struct CompositionSink {
@@ -2277,7 +2333,8 @@ fn key_characters(vk: u16, lparam: LPARAM) -> Option<String> {
         if count <= 0 {
             return None;
         }
-        Some(String::from_utf16_lossy(&buf[..count as usize]))
+        let len = (count as usize).min(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
     }
 }
 
