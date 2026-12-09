@@ -4,14 +4,13 @@
 
 # ArchType
 
-**在 Linux 和 macOS 上打字，像微信输入法一样顺手。**
+**在 Linux、macOS 和 Windows 上打字，像微信输入法一样顺手。**
 
-一个 fcitx5 / macOS 拼音输入法：长句一次打完、打一半就有词、按错键也能认出来，越用越懂你。
-（Windows 版的 TSF 输入法与 MSI 在 `win-rs/`：编译、注册/卸载、MSI 安装/卸载都在 CI 里跑，还没有真机交互验收。）
+一个跨平台拼音 / 双拼 / 五笔输入法（Linux fcitx5 / macOS IMKit / Windows TSF）：长句一次打完、打一半就有词、按错键也能认出来，越用越懂你。
 
 [![CI](https://github.com/Goway-Hui/ArchType/actions/workflows/ci.yml/badge.svg)](https://github.com/Goway-Hui/ArchType/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Goway-Hui/ArchType?include_prereleases&label=release)](https://github.com/Goway-Hui/ArchType/releases)
-![fcitx5](https://img.shields.io/badge/fcitx5-%E2%89%A5%205.0-blue)
+![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-blue)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-green)
 
 [安装](#安装) · [使用](#使用) · [设置](#设置) · [更多文档](#更多文档) · [常见问题](#常见问题) · [工作原理](#工作原理) · [参与开发](#参与开发)
@@ -41,14 +40,14 @@
 - **简拼、省略韵母、中英混打**：`bjdx` → 北京大学；有的音节只打声母也行，`kyi` → 可以、`yongzwen` → 用中文；zh/ch/sh 可以当一个声母，`zhch`、`zhchi` → 支持；`github` → GitHub。
 - **候选横排**，和微信输入法一样：整句只留几个，后面是词，最后是单字。
 - **语音输入**：按住右 `Alt` 说话，松开就上屏；也可以点一下右 `Alt` 说，说完停一下自动结束。用微信输入法的离线识别模型，在本机识别，不上传录音。
-- **Emoji**：打「开心」「点赞」「生日快乐」时，第三个候选就是对应的 emoji；按 `Super` + `.` 打开表情面板，打拼音或英文搜 emoji 和符号（`xiao` → 😂、`pizza` → 🍕、`youjiantou` → →）。
+- **Emoji**：打「开心」「点赞」「生日快乐」时，第三个候选就是对应的 emoji；按 `Super` + `.`（macOS 默认 `Control` + `.`）打开表情面板，打拼音或英文搜 emoji 和符号（`xiao` → 😂、`pizza` → 🍕、`youjiantou` → →）。
 - **互译**：单按 `Shift` 切到「译」，照常打中文，停一下就翻成英文（或日、韩、法等 13 种语言），回车上屏；打外文就翻成中文。可以下载腾讯混元的 HY-MT 翻译模型离线翻，可以用哔哩哔哩免费的 Index-Translate（不用注册、不用 API Key），也可以填你自己的 OpenAI 格式接口（DeepSeek、通义千问、Ollama……）。
 - **日期时间、计算器**：打 `riqi`（`rq`）、`shijian`（`sj`）、`xingqi`，首选后面就是今天的日期、现在的时间（`2026年11月10日`、`2026-11-10`、`15:52`……）；`v1+2*3` 直接出 `7`；只打一个数（`v12345.67`）出大写金额「壹万贰仟叁佰肆拾伍元陆角柒分」和「一万二千三百四十五点六七」。双拼时 `v` 是声母键，计算器用大写 `V`（`V1+2*3`）。
 - **v + 空格工具栏**：只打一个 `v` 再按空格，选剪贴板历史（默认关，最近 20 条，只在内存里）、常用语（自定义词）、符号、表情。
 - **中英文之间自动加空格**（默认关）：`你好Linux` → `你好 Linux`、`第5章` → `第 5 章`，字母和数字分别开关。
 - **繁体、模糊音、双拼**：可切繁体输出；模糊音分 16 组单独开（z=zh、n=l、f=h、r=l、an=ang、un=ong、huang=wang……）；双拼支持自然码、小鹤、微软、搜狗、智能 ABC、紫光、拼音加加，双拼也有整句、句首词和分段选词，编辑区显示全拼。
 - **五笔 86**：设置里「输入方案」选「五笔输入」。四码唯一自动上屏、第五码顶字、标点顶字、空码提示，候选后面显示还要打的码；不会打的字按 `z` 临时打拼音，候选后面就是它的五笔码。码表来自 [rime-wubi](https://github.com/rime/rime-wubi)，码位固定、不调频，见[五笔](#五笔)。
-- **图形设置界面**：候选排列、模糊音、语音键都在「ArchType 设置」里点一下就改，马上生效；还能加自定义词（人名、公司名、常用的长句、邮箱），加进去的词排第一，简拼也能打；编码可以是 `mail` 这类字母，词里能换行，可以导入导出。
+- **跨平台图形设置界面**：候选排列、蓝白 / 粉白配色、模糊音、语音键都在「ArchType 设置」里点一下就改，马上生效；还能加自定义词（人名、公司名、常用的长句、邮箱），加进去的词排第一，简拼也能打；编码可以是 `mail` 这类字母，词里能换行，可以导入导出。
 - **打字统计**（默认关）：在设置的「统计」页打开后，看今天和累计的输入字数、活跃时长、速度、连续天数，以及每个键按了多少次（按键热力图）和候选命中位置。只在本机按天记计数，不记打的字、拼音、按键顺序和时刻，密码框里的不算；随时可以清除，见 [docs/CONFIG.md](docs/CONFIG.md#打字统计)。
 - **快、全在本地**：完整的雾凇拼音词库，按一个键一般几毫秒内出候选；不联网，输入内容不离开你的电脑（语音模型在设置里下载一次；在线互译只在切到「译」时把那句话发给你选的服务）。
 
@@ -95,17 +94,32 @@
 
 ### 系统要求
 
-- Linux x86_64 或 arm64（aarch64），输入法框架 **fcitx5 5.0 或更新**。Arch 的安装包只有 x86_64
-- macOS 12 以上，Apple 芯片或 Intel（安装包是通用二进制）
-- 有现成安装包的发行版：**Ubuntu 24.04 / 26.04、Debian 13、deepin 25**（deb）、**Arch Linux** 及 EndeavourOS / Garuda / CachyOS（pkg.tar.zst）、**Fedora 43 / 44 / 45**（[rpm](#fedora)）、**NixOS**（[flake](#nixos--nix)）。其他发行版请[从源码构建](docs/INSTALL.md)
-- deepin 的安装包只有 x86_64
-- 「ArchType 设置」是 NSH 重写的界面，要求 GTK 4.14+（Arch、Fedora 40+、Ubuntu 24.04+、Debian 13+、deepin 25）。原来的 Python 界面只剩命令行部分（`archtype-config --setup` 等）
+- **Windows**：Windows 10（1809 及以上）/ Windows 11（x64；安装包同时内置 64 位与 32 位 TSF DLL，32 位应用同样可用）
+- **macOS**：macOS 12 以上，Apple 芯片或 Intel（安装包是通用二进制）
+- **Linux**：x86_64 或 arm64（aarch64），输入法框架 **fcitx5 5.0 或更新**
+  - 有现成安装包的发行版：**Ubuntu 24.04 / 26.04、Debian 13、deepin 25**（deb）、**Arch Linux** 及 EndeavourOS / Garuda / CachyOS（pkg.tar.zst）、**Fedora 43 / 44 / 45**（[rpm](#fedora)）、**NixOS**（[flake](#nixos--nix)）。Arch 与 deepin 包目前提供 x86_64，其他发行版请[从源码构建](docs/INSTALL.md)
+  - 图形设置界面「ArchType 设置」基于 NSH v0.9，Linux 端仅依赖 **GTK 4.14+**（不再需要 Python、libadwaita 或 WebKitGTK）；`archtype-config` 保留命令行功能（`--setup`、`--export-log` 等）
+
+### Windows
+
+到 [Releases](https://github.com/Goway-Hui/ArchType/releases) 下载 `ArchType-<版本>-x64.msi` 双击安装：
+
+- 安装包自带完整词库、语言模型、64/32 位 TSF 输入法 DLL 与原生「ArchType 设置」程序，安装完成后自动将 **ArchType 拼音** 加入当前用户的中文输入法列表（如系统尚未添加中文语言，请先在 Windows 设置里添加「中文（简体）」）。
+- 按 `Win + Space` 切换到 ArchType，任务栏会显示原生 `中` / `英` / `译` 图标（左键切换中英文，右键可打开设置、自定义词库或检查更新）。
+- 候选框采用 Direct2D / DirectWrite 自绘，支持彩色 Emoji、Win11 原生圆角、多屏混合 DPI 以及蓝白 / 粉白深浅主题。
+- 卸载直接在 Windows「已安装的应用」中卸载即可，会自动清理输入法注册表与条目。
 
 ### macOS
 
-到 [Releases](https://github.com/Goway-Hui/ArchType/releases) 下载 `ArchType-<版本>-macos.pkg`，双击安装：
+在终端运行一行安装命令（自动下载校验 `.pkg` 并安装，无隔离标记）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Goway-Hui/ArchType/main/install.sh | bash
+```
+
+或者手动到 [Releases](https://github.com/Goway-Hui/ArchType/releases) 下载 `ArchType-<版本>-macos.pkg`，双击安装：
 装到 `~/Library/Input Methods`，只装给当前用户、不要管理员密码，装完自动登记并切到 ArchType。安装包没有 Apple
-开发者签名，第一次打开要去「系统设置 → 隐私与安全性」点「仍要打开」。
+开发者签名，手动下载第一次打开如被拦截，去「系统设置 → 隐私与安全性」点「仍要打开」。
 
 不想用 pkg：下载同名 `.zip`，解压后运行仓库里的 `macos/install.sh` 装到同一个位置，
 它会去掉隔离标记并登记输入法。
@@ -116,9 +130,9 @@
 松开后识别结果上屏。
 
 > macOS 的输入法外壳是 Rust 写的（`macos-rs/`）：InputMethodKit 控制器、候选框、语音浮条、TIS 登记、更新检查，
-> 引擎、会话、翻译、统计、语音和 Linux 用同一套 Rust 实现。
+> 引擎、会话、翻译、统计、语音与 Linux、Windows 共用同一套 Rust 核心。
 
-### 一行命令安装（推荐）
+### Linux 一行命令安装（推荐）
 
 Ubuntu 24.04 / 26.04、Debian 13、deepin 25、Arch Linux（及衍生版）、Fedora 上，在终端里运行：
 
@@ -203,7 +217,7 @@ archtype-config --setup             # 把 ArchType 加进 fcitx5 的输入法列
 ```nix
 # flake.nix
 inputs.archtype = {
-  url = "github:Goway-Hui/ArchType/release";   # 跟正式版；想锁某一版写 github:Goway-Hui/ArchType/v0.3.10
+  url = "github:Goway-Hui/ArchType/release";   # 跟正式版；想锁某一版写 github:Goway-Hui/ArchType/v0.9.12
   inputs.nixpkgs.follows = "nixpkgs";         # 和系统用同一份 fcitx5
 };
 
@@ -267,7 +281,7 @@ archtype-show  --lexicon /usr/share/archtype/lexicon.tsv nihao
 | `Ctrl+Delete` | 忘掉光标所在的候选：学错的词（比如一段一段选出来、选一次就记住的词）从用户词库里删掉，选词记录也清掉；词库里本来就有的词回到原来的位置。正在打的拼音不动，候选马上刷新。`Ctrl+退格`、`Shift+Delete` 也行（Mac 上按 `Control+Delete`）。设置里加的自定义词不受影响 |
 | `'` | 分隔音节，比如 `xi'an` → 西安 |
 | `[` `]` | 以词定字：只上屏光标处候选的第一个、最后一个字（`nihao` `[` → 你）；设置里能关，翻页键设成 `[ ]` 时是翻页 |
-| `Super` + `.` | 表情面板：打拼音或英文搜 emoji 和符号，见下 |
+| `Super` + `.` | 表情面板（macOS 默认 `Control` + `.`）：打拼音或英文搜 emoji 和符号，见下 |
 | 单按 `Shift` | 切到英文（字母、半角标点直接上屏），再按一下回中文；打了一半的字母原样上屏。左右 Shift 都行，设置里能改成只用一边或关掉。设置好[互译](#互译)后是 中 → 英 → 译 → 中（设了互译的快捷键时只切中英）。两个平台各自还有别的切法，见[中英文切换](#中英文切换)。要是按 Shift 只在 ArchType 和 en 之间来回，见[下面](#shift-被-fcitx5-占了) |
 | 右 `Alt` | 语音输入，见下 |
 | `v` + 空格 | 工具栏：剪贴板历史、常用语、符号、表情（数字键选，退格返回，`Esc` 关闭），见 [docs/CONFIG.md](docs/CONFIG.md#v--空格工具栏) |
@@ -291,16 +305,16 @@ archtype-show  --lexicon /usr/share/archtype/lexicon.tsv nihao
 
 ### 中英文切换
 
-两个平台的习惯不一样，默认跟着各自的习惯走，哪个应用里都至少有一种切法管用：
+三个平台的习惯不一样，默认跟着各自的习惯走，哪个应用里都至少有一种切法管用：
 
-| | Linux | macOS |
-|---|---|---|
-| 系统自己的 | `Ctrl` + `空格` 在 ArchType 和英文键盘之间切（fcitx5 的「切换启用/禁用输入法」） | 按 `中/英` 键（大写锁定键）在 ArchType 和 ABC 之间切：在「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑…」里打开「使用“中/英”键切换“ABC”输入法」，设置「输入」页有按钮直接打开键盘设置。不经过输入法，所有应用里都管用 |
-| 单按 `Shift` | 默认开着：ArchType 自己的英文（字母直接上屏，不用换输入法） | 默认开着，和搜狗、微信输入法一样。个别应用（比如一些用 Electron 做的）里有时不灵，用 `中/英` 键或下面的快捷键 |
-| 另设一个切换键 | 设置「输入」页选，比如 `Ctrl` + `Shift` + `空格`；默认不用 | 同左（`Control` + `Shift` + `空格`） |
-| 互译的快捷键 | 设置「输入」页选，比如 `Ctrl` + `Shift` + `Y`：进「译」，再按回到原来的模式；设了以后单按 Shift 只切中英 | 同左（`Control` + `Shift` + `Y`） |
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| 系统自己的 | `Ctrl` + `空格` 在 ArchType 和英文键盘之间切（fcitx5 的「切换启用/禁用输入法」） | 按 `中/英` 键（大写锁定键）在 ArchType 和 ABC 之间切：在「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑…」里打开「使用“中/英”键切换“ABC”输入法」 | `Win` + `空格` 在不同输入法之间切换；也可直接点击任务栏 `中`/`英`/`译` 语言栏图标 |
+| 单按 `Shift` | 默认开着：ArchType 自己的英文（字母直接上屏，不用换输入法） | 默认开着，和搜狗、微信输入法一样。个别 Electron 应用里有时不灵，用 `中/英` 键或快捷键 | 默认开着：单按左右 Shift 切换中英文（组合键如 `Shift+Win+S` / `Shift+字母` 自动忽略） |
+| 另设一个切换键 | 设置「输入」页选，比如 `Ctrl` + `Shift` + `空格`；默认不用 | 同左（`Control` + `Shift` + `空格`） | 同左（`Ctrl` + `Shift` + `空格`） |
+| 互译的快捷键 | 设置「输入」页选，比如 `Ctrl` + `Shift` + `Y`：进「译」，再按回到原来的模式；设了以后单按 Shift 只切中英 | 同左（`Control` + `Shift` + `Y`） | 同左（`Ctrl` + `Shift` + `Y`） |
 
-设置文件里的键名两端一样（`ShiftToggle`、`ToggleKey`、`TranslateModeKey`，见 [docs/CONFIG.md](docs/CONFIG.md)）。系统自己的快捷键（fcitx5 的、macOS 的）先处理，设成它们 ArchType 收不到。
+设置文件里的键名三端一样（`ShiftToggle`、`ToggleKey`、`TranslateModeKey`，见 [docs/CONFIG.md](docs/CONFIG.md)）。系统自己的快捷键先处理，设成它们 ArchType 收不到。
 
 #### Shift 被 fcitx5 占了
 
@@ -350,6 +364,12 @@ end })
 vim.api.nvim_create_autocmd("InsertEnter", { callback = function() vim.fn.system({ bin, "--mode", mode }) end })
 ```
 
+**Windows** 上同样支持命令行切换（通知前景窗口的 TSF 线程）：
+
+```powershell
+"C:\Program Files\ArchType\archtype.exe" --mode en   # zh、en、translate、toggle
+```
+
 中文标点自动转全角（`,` → ，`?` → ？，`^` → ……，`_` → ——，`$` → ￥，`` ` `` → ·，`{` `}` → 「」），引号左右交替（`"` → “ ”，`'` → ‘ ’），数字写法里的符号保持英文（`3.14`、`20:22`、`3,000`、`50%`、`3~5`），顿号、问号这类没有半角形态的照常全角（`1\` → `1、`）；设置「输入 → 标点样式」可以改成半角（英文标点）。`/`、`+`、`=`、`@`、`#`、`%`、`&`、`*` 这类符号原样上屏；打拼音途中按它们，先上屏当前候选。
 
 设置「输入」页可以打开**中文标点自动配对**（默认关）：打 `(` `[` `<` `{` `"` `'` 上屏成对的（）【】《》「」“”‘’，光标放到中间；在里面打完再按右半边跳过补好的那个，里面空着时按退格两个一起删。macOS 上要应用告诉输入法光标在哪（终端这类应用里不配对，照常一个一个上屏）。
@@ -376,10 +396,10 @@ vim.api.nvim_create_autocmd("InsertEnter", { callback = function() vim.fn.system
 - **按住右 `Alt` 说话，松开**：说的话上屏。
 - **点一下右 `Alt`**：开始听，说完停 1.5 秒自动上屏，或者再点一下右 `Alt` 马上结束。
 - 说话时编辑区里是正在识别的字；按 `Esc` 不要这次说的话；按别的键也会放弃这次说的话，那个键照常打字。
-- **GNOME** 上光标下面会弹出一条语音浮条：蓝色话筒（外圈跟着音量呼吸）、「正在听… 离线」和一排跟着你音量跳动的竖条，
-  光标右边也会裂成几根跳动的蓝色竖条；松开后显示「识别完成」再淡出。浮条是 ArchType 的 GNOME 扩展画的
-  （和蓝色主题是同一个扩展，见[主题](#主题)），**装好或升级后要注销重新登录一次**才会出现。
-- **niri / sway 等其他 Wayland 桌面**：装包后运行 `archtype-voice-overlay`（GTK 4 + layer-shell）会画同样的浮条。
+- **GNOME** 上光标下面会弹出一条语音浮条：话筒（外圈跟着音量呼吸，配色跟随设置的蓝白 / 粉白）、「正在听… 离线」和一排跟着你音量跳动的竖条，
+  光标右边也会裂成几根跳动的竖条；松开后显示「识别完成」再淡出。浮条是 ArchType 的 GNOME 扩展画的
+  （和候选框主题是同一个扩展，见[主题与配色](#主题与配色)），**装好或升级后要注销重新登录一次**才会出现。
+- **niri / sway 等其他 Wayland 桌面**：装包后运行 `archtype-voice-overlay`（GTK 4 + layer-shell）会画同样的浮条（同样自动跟随蓝白 / 粉白配色）。
   浮条窗口四角透明靠窗口背景透明，改动后跑 `tools/voice-overlay-check.sh`（静态检查 + 截图）确认没有黑角。
   开机自启：niri 在 `config.kdl` 里加 `spawn-at-startup "archtype-voice-overlay"`，sway 在配置里加
   `exec archtype-voice-overlay`。不跑浮条时（或关掉了蓝色主题）在候选框里显示 🎙 和用字符画的波形。
@@ -464,7 +484,7 @@ vim.api.nvim_create_autocmd("InsertEnter", { callback = function() vim.fn.system
 <sub>纯本地按天统计字数、速度、按键热力图与候选命中</sub>
 </td>
 <td align="center">
-<img src="docs/images/settings-update.png" alt="ArchType 设置的更新页：当前版本 0.9.5、检查更新、自动检查更新与 Beta 计划"><br>
+<img src="docs/images/settings-update.png" alt="ArchType 设置的更新页：当前版本、检查更新、自动检查更新与 Beta 计划"><br>
 <b>更新</b><br>
 <sub>检查新版本、自动通知与 Beta 计划开关</sub>
 </td>
@@ -473,7 +493,7 @@ vim.api.nvim_create_autocmd("InsertEnter", { callback = function() vim.fn.system
 
 | 页面 | 能改什么 |
 |---|---|
-| 常规 | 候选排列（横排 / 竖排）、每页个数（3–9）、ArchType 蓝色主题（见[主题](#主题)）、候选字号。还会检查 ArchType 有没有加进 fcitx5 的输入法列表，没有的话一键添加；底下的「帮助」能[导出日志](#出问题时导出日志) |
+| 常规 | 候选排列（横排 / 竖排）、方向键、每页个数（3–9）、翻页键、界面主题（跟随系统 / 浅色 / 深色）、**蓝白 / 粉白配色**、候选框主题与字号。还会检查 ArchType 有没有加进 fcitx5 的输入法列表，没有的话一键添加；底下的「帮助」能[导出日志](#出问题时导出日志) |
 | 输入 | 词库（默认雾凇，可下载切换到[万象](docs/CONFIG.md#可选词库万象拼音)）、输入方案（拼音、双拼、五笔）、双拼方案（自然码、小鹤、微软、搜狗、智能 ABC、紫光、拼音加加）、五笔的四码唯一自动上屏和编码提示、单按哪个 Shift 切中英文（和 fcitx5 抢 Shift 时提示并能一键让出）、另设一个切换中英文的快捷键、互译的快捷键、切到 ArchType 时是中文还是英文、模糊音（16 组分别开关：z=zh、c=ch、s=sh、n=l、f=h、r=l、an=ang、an=ai、ian=iang、uan=uang、huang=wang、en=eng、eng=ong、in=ing、un=ong、un=iong）、按错键自动纠正、繁体字、中文标点自动配对、日期时间、计算器、v + 空格工具栏、剪贴板历史、联想、中英文之间自动加空格、分号引号选第 2/3 个候选 |
 | 表情 | 打字时推荐 emoji、表情面板快捷键 |
 | 语音 | 下载 / 删除识别模型（有进度、能取消）；下载好模型后才能打开语音输入；语音键（右 Alt / 右 Ctrl / 菜单键 / F8–F10）、识别结果同时复制到剪贴板 |
@@ -504,16 +524,16 @@ vim.api.nvim_create_autocmd("InsertEnter", { callback = function() vim.fn.system
 - 启动快 2.5–8 倍：Rust 二进制直接进 GTK，没有 Python 解释器和 `gi.repository` 的模块加载。
 - 内存少 20–30%：旧版要同时驻留解释器、PyGObject 绑定和 GTK；新版只有自己的运行时加 GTK。
 - 命令行快约 10 倍：插件每次切到 ArchType 都会调一次 `archtype-config --startup`，这部分从接近 1 秒降到几十毫秒。
-- 代价是安装包大 15–17 MB：设置界面从约 300 KB 的脚本变成 65.7 MB 的原生二进制（压缩后约 20 MB）。
+- 安装包瘦身优化：v0.9.11 起通过 WTLM v2 语言模型量化、`compact-v1` 无损紧凑词库、Release LTO 与符号裁剪以及更高压缩等级，完整安装包（含原生 NSH 设置界面 + 全量词库 + 模型）已控制在约 33–38 MB。
 
 设置界面不影响打字延迟：候选是 fcitx5 插件（C++）加 Rust 核心算的，新旧版本这一层没有变化。
 
-#### 主题
+#### 主题与配色
 
-ArchType 默认用自己的蓝色主题：选中的词是图标里的那种蓝，系统换深色模式时跟着换深色版。
-第一次切到 ArchType 时自动打开（只这一次；你在用别的 fcitx5 主题时不动）。
-不喜欢的话在「ArchType 设置 → 常规 → 外观」里关掉「ArchType 蓝色主题」，换回默认。
-候选框的字嫌小，在同一个地方调「候选字号」（8–32 磅），改了马上生效：GNOME 上改的是 Input Method Panel 扩展的字体，别的桌面改的是 fcitx5 经典界面的字体，两边一起改。
+ArchType 提供 **蓝白**（默认）与 **粉白** 两套配色，均带浅色与深色版本（可跟随系统自动切换深浅），同时作用于设置界面、候选框与语音浮条。
+第一次切到 ArchType 时自动启用 ArchType 主题（只这一次；你在用别的 fcitx5 主题时不动）。
+可在「ArchType 设置 → 常规 → 外观」里随时切换「蓝白 / 粉白」配色、候选框主题（`archtype` / `archtype-dark` / `archtype-pink` / `archtype-pink-dark`）或关闭换回默认。
+候选框的字嫌小，在同一个地方调「候选字号」（8–32 磅），改了马上生效：Linux 上 GNOME 改的是 Input Method Panel 扩展的字体，别的桌面改的是 fcitx5 经典界面的字体，两边一起改；macOS / Windows 上直接生效。
 
 <table>
 <tr>
@@ -536,10 +556,8 @@ ArchType 默认用自己的蓝色主题：选中的词是图标里的那种蓝�
 
 ### 更新
 
-用安装包（deb / rpm / Arch 包 / Windows MSI）装的会自动检查更新：切到 ArchType 时在后台查一下（最多一小时一次），
-有新版本就弹一条通知，点开进「ArchType 设置」的「更新」页，能看更新内容，点「下载并安装」，
-按系统提示授权就装好了（下载后会对照 `SHA256SUMS` 校验），最后点「重启输入法」生效。
-也可以重新运行[一行安装命令](#一行命令安装推荐)。
+用安装包（deb / rpm / Arch 包 / macOS pkg / Windows MSI）装的都支持在「ArchType 设置 → 更新」里检查更新、查看更新说明并一键下载安装（下载后会对照 `SHA256SUMS` 校验）。
+Linux 安装包切到 ArchType 时还会在后台自动检查（最多一小时一次），有新版时弹通知提醒；也可以重新运行[一行安装命令](#linux-一行命令安装推荐)。
 不想自动检查，在「更新」页关掉「自动检查更新」（就是配置文件里的 `CheckUpdate=False`）。从源码装的只会提示新版本，要自己更新。
 检查更新走发布页（`releases/latest` 的跳转），不查 GitHub 接口，接口限流也不影响；更新说明是发布时单独传的 `RELEASE-NOTES.md`，没有这个文件的旧版就不显示说明。
 
@@ -578,10 +596,11 @@ ArchType 自己的日志在 `~/.local/state/archtype/archtype.log`（满 512 KB 
 ## 工作原理
 
 ```
-按键 ─> fcitx5 插件（C++）─C ABI─> 拼音引擎（Rust）
-                                    ├─ 切音节：全拼 / 简拼 / 半成品 / 按错键
-                                    ├─ 音节图上做束搜索，词频 + 语言模型 + 用户习惯打分
-                                    └─ 组织候选：几个整句、句子前半截、词、单字
+按键 ─> 平台外壳（Linux fcitx5 C++ / macOS IMKit Rust / Windows TSF Rust）
+          └─> 共用输入引擎与会话（Rust: core/ + shell/）
+                ├─ 切音节：全拼 / 双拼 / 五笔 / 简拼 / 半成品 / 按错键
+                ├─ 音节图上做束搜索，词频 + 语言模型（WTLM v2）+ 神经重排 + 用户习惯打分
+                └─ 组织候选：几个整句、句子前半截、词、单字
 ```
 
 引擎用 Rust 写，编成静态库链进 fcitx5 插件。设计思路参考了微信输入法（WeType）3.0 的公开行为和引擎里的符号名，
@@ -635,8 +654,8 @@ ARCHTYPE_VOICE_WAV=说的话.wav ARCHTYPE_VOICE_EXPECT=期望的字 scripts/addo
 ## 致谢
 
 - [WowType](https://github.com/Gloridust/WowType)：本仓库的上游项目。ArchType 的引擎、fcitx5 插件、语音、
-  设置界面都从它派生；本仓库在此基础上去掉 macOS 的 Swift 外壳（改为 Rust）、把设置界面换成跨平台的 NSH app，
-  并改名为 ArchType
+  设置界面都从它派生；本仓库在此基础上去掉 macOS 的 Swift 外壳（改为 Rust）、新增 Windows 原生 TSF 外壳、
+  把设置界面换成三端共用的 NSH app，并改名为 ArchType
 - [雾凇拼音 rime-ice](https://github.com/iDvel/rime-ice)：词库和英文词表（GPL-3.0，随安装包一起分发，许可证见 `/usr/share/doc/archtype/copyright`）
 - [Rime 五笔字型 rime-wubi](https://github.com/rime/rime-wubi)：五笔 86 码表（LGPL-3.0，随安装包一起分发；作者见 `WUBI-AUTHORS`，来源和钉死的提交见 `WUBI-SOURCE.txt`）
 - [Tatoeba](https://tatoeba.org)：中文句子统计出的词频（`data/tatoeba-freq.tsv`，只有词频、不含句子），融进安装包的词库；句子许可证 CC BY 2.0 FR，Tatoeba contributors
