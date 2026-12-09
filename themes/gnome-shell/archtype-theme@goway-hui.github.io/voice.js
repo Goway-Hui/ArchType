@@ -192,9 +192,8 @@ export class VoiceOverlay {
                 this._hide(0);
             return;
         }
-        const rect = this._stageRect(x, y, w, h, relative, scale);
-        if (rect)
-            this._rect = rect;
+        // 没拿到光标时清空旧坐标，避免落回上一次输入窗口的陈旧位置
+        this._rect = this._stageRect(x, y, w, h, relative, scale);
 
         this._state = state;
         this._label.text = label || '';
@@ -250,7 +249,7 @@ export class VoiceOverlay {
         }
         if (this._shown && !this._hiding)
             return;
-        const fresh = !this._shown;
+        const fresh = !this._shown || this._hiding;
         this._shown = true;
         this._hiding = false;
         this._pill.remove_all_transitions();

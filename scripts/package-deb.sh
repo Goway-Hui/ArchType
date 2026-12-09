@@ -189,9 +189,9 @@ engine)
   if [[ -x "$work/build-voice/archtype-voice-overlay" ]]; then
     install -Dm755 "$work/build-voice/archtype-voice-overlay" "$stage/usr/bin/archtype-voice-overlay"
   fi
-  # 只处理 ELF（/usr/bin 里还有 Python 写的设置界面 archtype-config）
+  # 扫描整个 $stage/usr 下的 ELF（含 /usr/lib/archtype/settings/ 里的 NSH runner），确保全部 strip 并被 dpkg-shlibdeps 收录
   is_elf() { [[ "$(head -c4 "$1" | od -An -c | tr -d ' ')" == '177ELF' ]]; }
-  mapfile -t elfs < <(find "$stage/usr" -type f \( -name '*.so' -o -path '*/bin/*' \) |
+  mapfile -t elfs < <(find "$stage/usr" -type f |
                       while read -r f; do is_elf "$f" && echo "$f"; done)
   if (( ${#elfs[@]} == 0 )); then
     echo "没找到任何 ELF 二进制（打包目录不对？）" >&2

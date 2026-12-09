@@ -2,8 +2,11 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 整份写进 `path`，不会留下写了一半的文件：先写同目录的临时文件、刷到盘上，再改名盖过去。
 ///
@@ -93,13 +96,16 @@ fn remove_stale_temps(path: &Path) {
     for entry in entries.flatten() {
         let file = entry.file_name();
         let file = file.to_string_lossy();
-        let Some(pid) = file
+        let Some(tag) = file
             .strip_prefix(&prefix)
             .and_then(|rest| rest.strip_suffix(".tmp"))
         else {
             continue;
         };
-        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) || entry.path() == mine {
+        if tag.is_empty()
+            || !tag.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            || entry.path() == mine
+        {
             continue;
         }
         let old = entry
@@ -119,7 +125,8 @@ fn temp_path(path: &Path) -> PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    path.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()))
 }
 
 #[cfg(test)]

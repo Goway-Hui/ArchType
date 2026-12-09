@@ -54,26 +54,17 @@ def to_pinyin(text):
 
 
 def load_lexicon(path):
-    """词库 TSV（拼音<TAB>词<TAB>词频）-> {词: (词频, 拼音)}，每个词留词频最高的读音。"""
+    """词库 TSV（标准 3 列或 compact-v1）-> {词: (词频, 拼音)}，每个词留词频最高的读音。"""
+    import lexdata
+
     best = {}
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            if not line.strip() or line.startswith("#"):
-                continue
-            parts = line.rstrip("\n").split("\t")
-            if len(parts) < 3:
-                continue
-            try:
-                freq = float(parts[2])
-            except ValueError:
-                continue
-            pinyin, word = parts[0], parts[1]
-            if len(pinyin.split()) != len(word):
-                continue
-            old = best.get(word)
-            # 词频一样时取先出现的那条（词库里的顺序），保证结果确定
-            if old is None or freq > old[0]:
-                best[word] = (freq, pinyin)
+    for pinyin, word, freq in lexdata.iter_lexicon(path):
+        if len(pinyin.split()) != len(word):
+            continue
+        old = best.get(word)
+        # 词频一样时取先出现的那条（词库里的顺序），保证结果确定
+        if old is None or freq > old[0]:
+            best[word] = (freq, pinyin)
     return best
 
 

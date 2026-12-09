@@ -789,6 +789,10 @@ fn run_job(
         .args([
             "-sS",
             "-N",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
             "--connect-timeout",
             "8",
             "--max-time",

@@ -29,6 +29,7 @@ dry=${NIX_DATA_PR_DRY_RUN:-}
 
 git fetch -q origin +refs/heads/main:refs/remotes/origin/main
 pinned=$(git show "origin/main:$nix" | sed -n 's/^ *dataVersion = "\(.*\)";/\1/p')
+pinned_sri=$(git show "origin/main:$nix" | awk '/^  data = fetchurl \{/{in_d=1} in_d && /hash = "/{sub(/^.*hash = "/,""); sub(/";.*$/,""); print; exit}')
 
 hex=$(sha256sum "$tarball_path" | cut -d' ' -f1)
 url="https://github.com/${repo}/releases/download/${tag}/${tarball}"
@@ -63,11 +64,11 @@ fi
 
 branch="bot/nix-follow-${tag}"
 git switch -q -C "$branch" origin/main
-python3 - "$nix" "$built" "$tag" "$sri" "$sri_amd64" "$sri_arm64" "$pinned" "$repo" <<'PY'
+python3 - "$nix" "$built" "$tag" "$sri" "$sri_amd64" "$sri_arm64" "$pinned" "$pinned_sri" "$repo" <<'PY'
 import re, sys
-path, built, tag, sri, sri_amd64, sri_arm64, pinned, repo = sys.argv[1:]
+path, built, tag, sri, sri_amd64, sri_arm64, pinned, pinned_sri, repo = sys.argv[1:]
 s = open(path, encoding="utf-8").read()
-if built != pinned:
+if built != pinned or sri != pinned_sri:
     # 整行换成这一版的地址：仓库也统一到本仓库（原来的 Nix 包指着上流仓库的一个旧版本）
     url = f'https://github.com/{repo}/releases/download/{tag}/archtype-data-rime-ice-${{dataVersion}}.tar.gz'
     subs = [

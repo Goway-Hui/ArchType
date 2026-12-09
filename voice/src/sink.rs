@@ -48,7 +48,7 @@ impl CommandSink {
     /// wtype：Wayland (wlroots)
     pub fn wtype() -> Self {
         Self {
-            type_cmd: vec!["wtype".into()],
+            type_cmd: vec!["wtype".into(), "--".into()],
             backspace_cmd: vec!["wtype".into(), "-k".into(), "BackSpace".into()],
         }
     }
@@ -56,7 +56,7 @@ impl CommandSink {
     /// ydotool：需要 ydotool 守护进程 + uinput 权限
     pub fn ydotool() -> Self {
         Self {
-            type_cmd: vec!["ydotool".into(), "type".into()],
+            type_cmd: vec!["ydotool".into(), "type".into(), "--".into()],
             backspace_cmd: vec!["ydotool".into(), "key".into(), "14:1".into(), "14:0".into()],
         }
     }

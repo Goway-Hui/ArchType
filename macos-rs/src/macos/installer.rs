@@ -6,7 +6,8 @@
 use std::ffi::c_void;
 use std::path::Path;
 
-use objc2_foundation::NSBundle;
+use objc2::rc::Retained;
+use objc2_foundation::{NSBundle, NSURL};
 
 use crate::macos::app::bundle_id;
 
@@ -44,9 +45,8 @@ fn mode_id() -> String {
     format!("{}.Hans", bundle_id())
 }
 
-fn bundle_url() -> Option<*const c_void> {
-    let url = NSBundle::mainBundle().bundleURL();
-    Some(&*url as *const objc2_foundation::NSURL as *const c_void)
+fn bundle_url() -> Retained<NSURL> {
+    NSBundle::mainBundle().bundleURL()
 }
 
 /// 持有所有权的 `TISInputSourceRef`（释放时自动 `CFRelease`，避免 `CFArray` 释放后悬垂指针）。
@@ -120,11 +120,10 @@ fn mode_source() -> Option<OwnedSource> {
 
 /// `--register`
 pub fn register() -> bool {
-    let Some(url) = bundle_url() else {
-        eprintln!("ArchType: 读不到安装包路径");
-        return false;
-    };
-    let status = unsafe { TISRegisterInputSource(url) };
+    // 持有 Retained<NSURL> 直到 TISRegisterInputSource 返回，避免悬垂指针。
+    let url = bundle_url();
+    let status =
+        unsafe { TISRegisterInputSource(&*url as *const NSURL as *const c_void) };
     if status == NO_ERR {
         println!("已登记 {}", NSBundle::mainBundle().bundlePath());
         true

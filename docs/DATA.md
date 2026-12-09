@@ -264,14 +264,11 @@ ArchType 发布的每个数据文件都带一个机器可读的版本标记，�
 兼容：
 
 - 文本文件：读词库（`MemoryLexicon::from_tsv_str`）、英文词表（`Engine::load_english_str`）、五笔码表
-  （`WubiTable::from_tsv_str`）、简繁表（`Converter::from_tsv_str`）的代码从 0.4.0 起都把 `#` 开头的行跳过，
-  已发布的 0.4.0 插件读到新数据照常（`core/src/datamark.rs` 的测试、用 v0.4.0 的核心读新生成的数据，条数一样）。
-  标记插在第一行注释之后，0.4.0 插件按第一行认旧副本的老办法也照样管用。
-- `words.lm`：格式版本还是 1，加一个词而已。0.4.0 的 `wordlm.rs`（要求版本是 1、文件末尾不能多字节）读加了标记的文件
-  照常，它只是多了一个输入里永远打不出来的词；新代码读到 1 号词是标记时把它认成标记、不放进查找表。
-  用真实的 `words.lm`（lm-2026.11.09）验证过：加标记前后、新旧两版代码，`<s>` 后 40 个词和它们的搭配分数逐个相同，
-  词数 346126 → 346127，搭配数 400 万不变。不改格式版本是因为改了 0.4.0 会读不了（它只认版本 1），
-  而用户可能只升级数据不升级插件。
+  （`WubiTable::from_tsv_str`）、简繁表（`Converter::from_tsv_str`）的代码都把 `#` 开头的行跳过。
+  默认词库 `lexicon.tsv` 从 v0.9.11 起使用无损紧凑格式 `compact-v1`（头部声明 `# archtype-lexicon: compact-v1 default-freq=<F>`，
+  单字排在前面，多字词省略与单字默认拼音一致的音节），原始体积从 ~27 MB 降到 ~15 MB；可选词库万象仍保持标准 3 列 TSV 以兼容旧版客户端在线更新。
+- `words.lm`：支持 WTLM v1 与 v2（v0.9.11 起默认打包 WTLM v2：`i8` 量化 + `uleb128` 差分索引，体积从 ~37 MB 降到 ~15 MB，100% 兼容读取 v1）。
+  词表 1 号词保留作为数据版本标记，新代码读到 1 号词是标记时把它认成标记、不放进查找表。
 - 加标记以前发布的 `words.lm`（lm-2026.11.09，sha256 `42cb7c4a…`）不会重新生成，没有标记，按字节数（38455852）
   认出是那一版（`kOfficialLmSizes` / `kOfficialLmVersions`、设置界面的 `OFFICIAL_LM_SIZES`、`core/src/datamark.rs`
   的 `LEGACY_OFFICIAL_LM`、`tools/datamark.py` 的 `LEGACY_OFFICIAL_LM`）。这几张表只为它留着，以后不用再加。

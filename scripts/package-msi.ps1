@@ -20,7 +20,7 @@ if (-not (Test-Path $DataDir)) { throw "找不到数据目录 $DataDir（CI 的 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 if (-not $SkipBuild) {
-    cargo build --release --manifest-path win-rs/Cargo.toml
+    cargo build --release --locked --manifest-path win-rs/Cargo.toml
     if ($LASTEXITCODE -ne 0) { throw "win-rs 编译失败" }
 }
 
@@ -50,11 +50,19 @@ if ($SettingsDir -ne "") {
     $wixArgs += @("-d", "SettingsDir=")
 }
 
-# WiX <Package Version> 只接受纯数字四段以内版本号，预发布版（如 0.9.6-beta.1）要剥离后缀
+# WiX <Package Version> 只接受纯数字四段以内版本号，预发布版（如 0.9.6-beta.1）要剥离后缀；
+# ActiveSetupVersion 第 4 段区分预发布（1..998）与正式版（999），确保 beta 升正式版时 Active Setup 会重跑。
 $numericParts = @($Version -replace '[^0-9.].*$', '' -split '\.' | Where-Object { $_ -ne '' })
-while ($numericParts.Count -lt 4) { $numericParts += '0' }
+while ($numericParts.Count -lt 3) { $numericParts += '0' }
 $msiVersion = ($numericParts[0..2] -join '.')
-$activeSetupVersion = ($numericParts[0..3] -join ',')
+if ($Version -match '-.*?(\d+)$') {
+    $rev = [Math]::Min([Math]::Max([int]$Matches[1], 1), 998)
+} elseif ($Version -match '-') {
+    $rev = 1
+} else {
+    $rev = 999
+}
+$activeSetupVersion = (($numericParts[0..2] + @("$rev")) -join ',')
 
 $msi = Join-Path (Resolve-Path $OutDir).Path "ArchType-$Version-x64.msi"
 $hasNnlm = if (Test-Path (Join-Path $data "nnlm.bin") -PathType Leaf) { "1" } else { "0" }

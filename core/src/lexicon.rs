@@ -923,9 +923,14 @@ impl MemoryLexicon {
         fuzzy.post.ids = arr!(u32);
         let fz_slots: Arr<u32> = arr!(u32);
 
-        // 词条：字的偏移单调，每个词不空、是合法 UTF-8；读音组号在范围内
+        // 词条：字的偏移单调，每个词不空、是合法 UTF-8；读音组号在范围内；频次均为有限非负数
         let n = freqs.len();
-        if word_end.len() != n || group.len() != n {
+        if word_end.len() != n
+            || group.len() != n
+            || !total_freq.is_finite()
+            || total_freq < 0.0
+            || freqs.iter().any(|f| !f.is_finite() || *f < 0.0)
+        {
             return None;
         }
         // 整块是合法 UTF-8、每个词的结尾都落在字的边界上，每个词就都是合法 UTF-8
@@ -991,31 +996,35 @@ impl MemoryLexicon {
                 continue;
             }
             if line.starts_with('#') {
-                if !in_body {
-                    if let Some(rest) = line.strip_prefix("# archtype-lexicon:") {
-                        let mut parts = rest.split_whitespace();
-                        match parts.next() {
-                            Some("compact-v1") => {
-                                compact = true;
-                                for tok in parts {
-                                    if let Some(val) = tok.strip_prefix("default-freq=") {
-                                        let f: f64 = val.parse().with_context(|| {
-                                            format!("第 {} 行默认频次不是数字: {val}", line_no + 1)
-                                        })?;
-                                        if !f.is_finite() || f <= 0.0 {
-                                            bail!("第 {} 行默认频次无效: {val}", line_no + 1);
-                                        }
-                                        default_freq = Some(f);
+                if let Some(rest) = line.strip_prefix("# archtype-lexicon:") {
+                    if in_body {
+                        bail!(
+                            "第 {} 行词库正文中间不能再声明 # archtype-lexicon:",
+                            line_no + 1
+                        );
+                    }
+                    let mut parts = rest.split_whitespace();
+                    match parts.next() {
+                        Some("compact-v1") => {
+                            compact = true;
+                            for tok in parts {
+                                if let Some(val) = tok.strip_prefix("default-freq=") {
+                                    let f: f64 = val.parse().with_context(|| {
+                                        format!("第 {} 行默认频次不是数字: {val}", line_no + 1)
+                                    })?;
+                                    if !f.is_finite() || f < 0.0 {
+                                        bail!("第 {} 行默认频次无效: {val}", line_no + 1);
                                     }
+                                    default_freq = Some(f);
                                 }
                             }
-                            other => {
-                                bail!(
-                                    "第 {} 行不支持的词库格式声明: {}",
-                                    line_no + 1,
-                                    other.unwrap_or("")
-                                );
-                            }
+                        }
+                        other => {
+                            bail!(
+                                "第 {} 行不支持的词库格式声明: {}",
+                                line_no + 1,
+                                other.unwrap_or("")
+                            );
                         }
                     }
                 }
@@ -1067,7 +1076,7 @@ impl MemoryLexicon {
                         expanded_py.push_str(py);
                     }
                     &expanded_py
-                } else if col1.contains('.') {
+                } else if col1.split(' ').any(|s| s == ".") {
                     expanded_py.clear();
                     let mut syls = col1.split(' ');
                     for (idx, ch) in word.chars().enumerate() {
@@ -1930,6 +1939,9 @@ impl UserLexicon {
         // 解析、校验拼音不用拿锁；拿到锁以后只是记下来、建一次词典
         let mut words = Vec::new();
         for line in &lines {
+            if line.starts_with("# archtype-lexicon:") {
+                bail!("用户词库不支持 compact-v1 紧凑格式，请先展开为标准 3 列 TSV");
+            }
             if line.trim().is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -2285,35 +2297,90 @@ pub fn normalize_pinyin(text: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-/// 在词库原文（拼音<TAB>词<TAB>频次，一行一条）里猜词的拼音（设置界面加词时自动填编码）：
+/// 在词库原文（标准 3 列 TSV 或 `# archtype-lexicon: compact-v1`）里猜词的拼音（设置界面加词时自动填编码）：
 /// 整个词有就取频次最高的那条，没有就一个字一个字找。猜不出（有词库里没有的字、英文）返回 None。
 /// 结果照 [`normalize_pinyin`] 整理过。
 pub fn guess_pinyin(lexicon: &[u8], word: &str) -> Option<String> {
     if word.is_empty() {
         return None;
     }
-    let chars: Vec<&str> = word
+    let chars: Vec<char> = word.chars().collect();
+    let char_slices: Vec<&str> = word
         .char_indices()
         .map(|(i, c)| &word[i..i + c.len_utf8()])
         .collect();
-    // 词里出现过的不同的字：叠字（妈妈咪、试试看）共用一个槽位，按位置分槽的话第二个「妈」永远空着
+    // 词里出现过的不同的字：叠字（妈妈咪、试试看）共用一个槽位
     let mut uniq: Vec<&str> = Vec::new();
-    for c in &chars {
-        if !uniq.contains(c) {
+    for &c in &char_slices {
+        if !uniq.contains(&c) {
             uniq.push(c);
         }
     }
-    // best[0] 是整个词，best[1..] 是每个不同的字：(频次, 拼音)
-    let mut best: Vec<Option<(f64, &[u8])>> = vec![None; uniq.len() + 1];
-    for line in lexicon.split(|&b| b == b'\n') {
-        if line.first() == Some(&b'#') {
+    let mut compact = false;
+    let mut default_freq: Option<f64> = None;
+    let mut in_body = false;
+    let mut default_py: HashMap<char, String> = HashMap::new();
+    // best[0] 是整个词，best[1..] 是每个不同的字：(频次, 展开后的拼音)
+    let mut best: Vec<Option<(f64, String)>> = vec![None; uniq.len() + 1];
+
+    for raw in lexicon.split(|&b| b == b'\n') {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.is_empty() {
             continue;
         }
+        if line.first() == Some(&b'#') {
+            if !in_body {
+                if let Ok(s) = std::str::from_utf8(line) {
+                    if let Some(rest) = s.strip_prefix("# archtype-lexicon:") {
+                        let mut parts = rest.split_whitespace();
+                        if parts.next() == Some("compact-v1") {
+                            compact = true;
+                            for tok in parts {
+                                if let Some(val) = tok.strip_prefix("default-freq=") {
+                                    if let Ok(f) = val.parse::<f64>() {
+                                        if f.is_finite() && f >= 0.0 {
+                                            default_freq = Some(f);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        in_body = true;
+
         let mut cols = line.splitn(3, |&b| b == b'\t');
-        let (Some(reading), Some(text), Some(freq)) = (cols.next(), cols.next(), cols.next())
-        else {
+        let (Some(reading), Some(text), col3) = (cols.next(), cols.next(), cols.next()) else {
             continue;
         };
+        let freq = match col3 {
+            Some(f) if !f.is_empty() => std::str::from_utf8(f)
+                .ok()
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .unwrap_or(0.0),
+            None if compact && default_freq.is_some() => default_freq.unwrap(),
+            _ => continue,
+        };
+
+        // 在 compact-v1 下，单字排在前面，为 `uniq` 里的每个字记下首次出现的单音节默认拼音
+        if compact && !reading.is_empty() {
+            if let Ok(text_str) = std::str::from_utf8(text) {
+                let mut it = text_str.chars();
+                if let (Some(ch), None) = (it.next(), it.next()) {
+                    if chars.contains(&ch)
+                        && !reading.contains(&b' ')
+                        && !reading.contains(&b'\'')
+                        && !default_py.contains_key(&ch)
+                    {
+                        default_py.insert(ch, String::from_utf8_lossy(reading).into_owned());
+                    }
+                }
+            }
+        }
+
         let slot = if text == word.as_bytes() {
             0
         } else if let Some(i) = uniq.iter().position(|c| c.as_bytes() == text) {
@@ -2321,23 +2388,76 @@ pub fn guess_pinyin(lexicon: &[u8], word: &str) -> Option<String> {
         } else {
             continue;
         };
-        let freq = std::str::from_utf8(freq)
-            .ok()
-            .and_then(|f| f.trim().parse::<f64>().ok())
-            .unwrap_or(0.0);
-        if best[slot].is_none_or(|(old, _)| freq > old) {
-            best[slot] = Some((freq, reading));
+
+        let expanded = if compact && slot == 0 && chars.len() >= 2 {
+            let r = std::str::from_utf8(reading).ok();
+            match r {
+                Some("") => {
+                    let mut parts = Vec::with_capacity(chars.len());
+                    let mut ok = true;
+                    for &ch in &chars {
+                        match default_py.get(&ch) {
+                            Some(py) => parts.push(py.as_str()),
+                            None => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    parts.join(" ")
+                }
+                Some(r) if r.split(' ').any(|s| s == ".") => {
+                    let syls: Vec<&str> = r.split(' ').collect();
+                    if syls.len() != chars.len() {
+                        continue;
+                    }
+                    let mut parts = Vec::with_capacity(chars.len());
+                    let mut ok = true;
+                    for (&ch, &s) in chars.iter().zip(&syls) {
+                        if s == "." {
+                            match default_py.get(&ch) {
+                                Some(py) => parts.push(py.as_str()),
+                                None => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        } else {
+                            parts.push(s);
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    parts.join(" ")
+                }
+                _ => String::from_utf8_lossy(reading).into_owned(),
+            }
+        } else {
+            if reading.is_empty() {
+                continue;
+            }
+            String::from_utf8_lossy(reading).into_owned()
+        };
+
+        if best[slot].as_ref().is_none_or(|(old, _)| freq > *old) {
+            best[slot] = Some((freq, expanded));
         }
     }
-    let text = |reading: &[u8]| String::from_utf8_lossy(reading).into_owned();
-    if let Some((_, reading)) = best[0] {
-        return normalize_pinyin(&text(reading));
+
+    if let Some((_, reading)) = &best[0] {
+        if let Some(norm) = normalize_pinyin(reading) {
+            return Some(norm);
+        }
     }
-    let readings: Option<Vec<String>> = chars
+    let readings: Option<Vec<&str>> = char_slices
         .iter()
         .map(|c| {
             let slot = uniq.iter().position(|u| u == c)? + 1;
-            best[slot].map(|(_, r)| text(r))
+            best[slot].as_ref().map(|(_, r)| r.as_str())
         })
         .collect();
     normalize_pinyin(&readings?.join(" "))
@@ -3295,6 +3415,19 @@ mod tests {
         // 缺少默认拼音时报错
         assert!(
             MemoryLexicon::from_tsv_str("# archtype-lexicon: compact-v1\n\t中国\t100\n").is_err()
+        );
+        // guess_pinyin 同样支持 compact-v1 的空第 1 列、`.` 占位与省略默认频次
+        assert_eq!(
+            guess_pinyin(compact.as_bytes(), "中国").as_deref(),
+            Some("zhong guo")
+        );
+        assert_eq!(
+            guess_pinyin(compact.as_bytes(), "银行").as_deref(),
+            Some("yin xing")
+        );
+        assert_eq!(
+            guess_pinyin(compact.as_bytes(), "中银").as_deref(),
+            Some("zhong yin")
         );
     }
 }

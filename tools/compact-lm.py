@@ -78,7 +78,12 @@ def compact(data, mode_name="i8"):
 
     at = 16
     for _ in range(n):
-        at += 1 + data[at]
+        if at >= len(data):
+            raise ValueError("WTLM 词表截断")
+        wlen = data[at]
+        if at + 1 + wlen > len(data):
+            raise ValueError("WTLM 词表词长越界")
+        at += 1 + wlen
     word_table = data[16:at]
 
     if version == 1:

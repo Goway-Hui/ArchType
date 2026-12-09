@@ -4,6 +4,7 @@
 //! 这里只做 macOS 的文字测量与绘制。
 
 use std::cell::{Cell, RefCell};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
@@ -55,41 +56,45 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            let page = self.ivars().page.borrow();
-            draw_page(&page);
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let page = self.ivars().page.borrow();
+                draw_page(&page);
+            }));
         }
 
         /// 点候选或翻页按钮：算出命中项，交给控制器处理。
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: Option<&NSEvent>) {
-            let Some(event) = event else {
-                return;
-            };
-            let point = self.convertPoint_fromView(event.locationInWindow(), None);
-            let hit = {
-                let page = self.ivars().page.borrow();
-                let laid = layout(&page, &MacMeasurer);
-                hit_test(&laid, point.x, point.y)
-            };
-            let Some(hit) = hit else {
-                return;
-            };
-            let target = self.ivars().target.get();
-            if !target.is_null() {
-                unsafe {
-                    match hit {
-                        Hit::Item(index) => {
-                            let _: () = msg_send![target, candidateClicked: index];
-                        }
-                        Hit::PrevPage => {
-                            let _: () = msg_send![target, candidatePage: -1isize];
-                        }
-                        Hit::NextPage => {
-                            let _: () = msg_send![target, candidatePage: 1isize];
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let Some(event) = event else {
+                    return;
+                };
+                let point = self.convertPoint_fromView(event.locationInWindow(), None);
+                let hit = {
+                    let page = self.ivars().page.borrow();
+                    let laid = layout(&page, &MacMeasurer);
+                    hit_test(&laid, point.x, point.y)
+                };
+                let Some(hit) = hit else {
+                    return;
+                };
+                let target = self.ivars().target.get();
+                if !target.is_null() {
+                    unsafe {
+                        match hit {
+                            Hit::Item(index) => {
+                                let _: () = msg_send![target, candidateClicked: index];
+                            }
+                            Hit::PrevPage => {
+                                let _: () = msg_send![target, candidatePage: -1isize];
+                            }
+                            Hit::NextPage => {
+                                let _: () = msg_send![target, candidatePage: 1isize];
+                            }
                         }
                     }
                 }
-            }
+            }));
         }
 
         #[unsafe(method(acceptsFirstMouse:))]
@@ -113,6 +118,10 @@ impl CandidateView {
         self.ivars()
             .target
             .set(target as *const AnyObject as *mut AnyObject);
+    }
+
+    fn clear_target(&self) {
+        self.ivars().target.set(std::ptr::null_mut());
     }
 
     fn set_page(&self, page: Page) {
@@ -374,6 +383,11 @@ impl CandidatePanel {
     /// 点击候选时通知谁（控制器）。
     pub fn set_target(&self, target: &AnyObject) {
         self.view.set_target(target);
+    }
+
+    /// 清除控制器弱指针，避免控制器释放后悬垂。
+    pub fn clear_target(&self) {
+        self.view.clear_target();
     }
 
     pub fn hide(&self) {

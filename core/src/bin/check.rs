@@ -149,7 +149,7 @@ fn main() {
                 Arc::new(v)
             }
             Err(e) => {
-                report.warn("ARPA", &format!("载入失败: {e:#}"));
+                report.fail("ARPA", &format!("载入失败: {e:#}"));
                 Arc::new(BigramLm::default())
             }
         }
@@ -160,7 +160,7 @@ fn main() {
                 v
             }
             Err(e) => {
-                report.warn("语言模型", &format!("载入失败: {e:#}"));
+                report.fail("语言模型", &format!("载入失败: {e:#}"));
                 Arc::new(BigramLm::default())
             }
         }
@@ -176,7 +176,7 @@ fn main() {
     if Path::new(&s2t).exists() {
         match engine.load_conversion(&s2t) {
             Ok(n) => report.ok("简繁表", &format!("{n} 条映射")),
-            Err(e) => report.warn("简繁表", &format!("载入失败: {e:#}")),
+            Err(e) => report.fail("简繁表", &format!("载入失败: {e:#}")),
         }
     } else {
         report.warn("简繁表", "文件不存在，繁体模式不可用");
@@ -192,7 +192,7 @@ fn main() {
     } else if Path::new(&user_dict).exists() {
         match engine.load_user_dict(&user_dict) {
             Ok(n) => report.ok("用户词库", &format!("{user_dict}: {n} 条")),
-            Err(e) => report.warn("用户词库", &format!("载入失败: {e:#}")),
+            Err(e) => report.fail("用户词库", &format!("载入失败: {e:#}")),
         }
     } else {
         report.warn("用户词库", "文件不存在（首次使用时自动创建）");

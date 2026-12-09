@@ -71,11 +71,17 @@ impl LangBarInner {
         if self.mode.replace(mode) == mode {
             return;
         }
-        if let Some(sink) = self.sink.borrow().as_ref() {
+        // 先克隆出 sink 并释放 RefCell 借用，防止 OnUpdate 回调重入 UnadviseSink/AdviseSink 触发 BorrowMutError。
+        let sink = self.sink.borrow().clone();
+        if let Some(sink) = sink {
             unsafe {
                 let _ = sink.OnUpdate(TF_LBI_ICON | TF_LBI_TOOLTIP | TF_LBI_TEXT | TF_LBI_STATUS);
             }
         }
+    }
+
+    pub(crate) fn clear_sink(&self) {
+        *self.sink.borrow_mut() = None;
     }
 
     fn mode_char(&self) -> &'static str {
@@ -160,7 +166,10 @@ impl ITfLangBarItem_Impl for LangBarButton_Impl {
     }
 
     fn GetTooltipString(&self) -> Result<BSTR> {
-        Ok(BSTR::from(self.this.inner.tooltip()))
+        catch_unwind(AssertUnwindSafe(|| {
+            Ok(BSTR::from(self.this.inner.tooltip()))
+        }))
+        .unwrap_or_else(|_| Err(E_FAIL.into()))
     }
 }
 
@@ -211,7 +220,10 @@ impl ITfLangBarItemButton_Impl for LangBarButton_Impl {
     }
 
     fn GetText(&self) -> Result<BSTR> {
-        Ok(BSTR::from(self.this.inner.mode_char()))
+        catch_unwind(AssertUnwindSafe(|| {
+            Ok(BSTR::from(self.this.inner.mode_char()))
+        }))
+        .unwrap_or_else(|_| Err(E_FAIL.into()))
     }
 }
 
@@ -235,10 +247,13 @@ impl ITfSource_Impl for LangBarButton_Impl {
     }
 
     fn UnadviseSink(&self, dwcookie: u32) -> Result<()> {
-        if dwcookie == SINK_COOKIE {
-            *self.this.inner.sink.borrow_mut() = None;
-        }
-        Ok(())
+        catch_unwind(AssertUnwindSafe(|| {
+            if dwcookie == SINK_COOKIE {
+                *self.this.inner.sink.borrow_mut() = None;
+            }
+            Ok(())
+        }))
+        .unwrap_or_else(|_| Err(E_FAIL.into()))
     }
 }
 

@@ -4,6 +4,7 @@
 //! 发一个请求，输入法切最近用过的输入框，再把切完的模式发回来。
 
 use std::cell::RefCell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use objc2::rc::Retained;
@@ -32,7 +33,12 @@ pub fn set_active(controller: &AnyObject) {
 
 /// 输入框停用了（deactivateServer）：只清掉自己，别把别的输入框挤掉。
 pub fn clear_active(controller: &AnyObject) {
-    let me = controller as *const AnyObject as *mut AnyObject;
+    clear_active_ptr(controller as *const AnyObject);
+}
+
+/// 按原始指针清除活跃控制器（供 `Ivars::drop` 兜底，防止控制器未走 deactivate 直接释放留下悬垂指针）。
+pub fn clear_active_ptr(controller: *const AnyObject) {
+    let me = controller as *mut AnyObject;
     let _ = ACTIVE.compare_exchange(me, std::ptr::null_mut(), Ordering::SeqCst, Ordering::SeqCst);
 }
 
@@ -58,13 +64,15 @@ define_class!(
     impl ModeListener {
         #[unsafe(method(receivedMode:))]
         fn received_mode(&self, note: Option<&NSNotification>) {
-            let request = note
-                .and_then(|note| note.object())
-                .and_then(|object| object.downcast::<NSString>().ok())
-                .map(|value| value.to_string())
-                .unwrap_or_default();
-            let reply = dispatch(&request);
-            post_reply(&reply);
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let request = note
+                    .and_then(|note| note.object())
+                    .and_then(|object| object.downcast::<NSString>().ok())
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                let reply = dispatch(&request);
+                post_reply(&reply);
+            }));
         }
     }
 );
@@ -133,12 +141,14 @@ define_class!(
     impl ModeClient {
         #[unsafe(method(repliedMode:))]
         fn replied_mode(&self, note: Option<&NSNotification>) {
-            let answer = note
-                .and_then(|note| note.object())
-                .and_then(|object| object.downcast::<NSString>().ok())
-                .map(|value| value.to_string())
-                .unwrap_or_default();
-            *self.ivars().answer.borrow_mut() = Some(answer);
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let answer = note
+                    .and_then(|note| note.object())
+                    .and_then(|object| object.downcast::<NSString>().ok())
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                *self.ivars().answer.borrow_mut() = Some(answer);
+            }));
         }
     }
 );

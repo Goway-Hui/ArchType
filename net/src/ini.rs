@@ -122,13 +122,16 @@ pub fn set_key_in_str(text: &str, key: &str, value: &str) -> String {
     result
 }
 
-/// 原子写文件（自动建父目录，先写 `.tmp` 再改名）。
+/// 原子写文件（自动建父目录，先写带 PID 与序号的 `.tmp` 再改名，避免同进程多线程撞名）。
 pub fn atomic_write(path: &Path, text: &str) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}.{seq}.tmp", std::process::id()));
     let tmp_path = Path::new(&tmp);
     if std::fs::write(tmp_path, text).is_err() {
         return false;

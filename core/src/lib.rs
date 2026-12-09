@@ -249,6 +249,8 @@ pub struct Engine {
     journal: Mutex<learn::Journal>,
     /// 后台存盘（[`Engine::save_user_dict_async`]）。引擎释放时先写完。
     saver: saver::Saver,
+    /// 学习数据（选词热度、搭配、自动学词或忘词）是否自上次存盘后有变化。
+    learning_dirty: std::sync::atomic::AtomicBool,
 }
 
 impl Engine {
@@ -273,7 +275,20 @@ impl Engine {
             new_words: RwLock::new(HashMap::new()),
             journal: Mutex::new(learn::Journal::default()),
             saver: saver::Saver::default(),
+            learning_dirty: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// 取出并清零学习脏标记：返回上次存盘后是否有新的学习改动需要落盘。
+    pub fn take_learning_dirty(&self) -> bool {
+        self.learning_dirty
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    /// 手动清零学习脏标记（直接调了 `save_*` 后使用）。
+    pub fn clear_learning_dirty(&self) {
+        self.learning_dirty
+            .store(false, std::sync::atomic::Ordering::Release);
     }
 
     /// 加载微信输入法的字级神经语言模型（`nlrgpt2_nnlm.bin`），返回字表大小。
@@ -518,6 +533,11 @@ impl Engine {
     }
 
     fn journal(&self, changes: Vec<learn::Change>) {
+        if changes.is_empty() {
+            return;
+        }
+        self.learning_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
         if let Ok(mut journal) = self.journal.lock() {
             for change in changes {
                 journal.push(change);
@@ -546,6 +566,10 @@ impl Engine {
         let mut undone = false;
         for change in changes {
             undone |= self.revert(change);
+        }
+        if undone {
+            self.learning_dirty
+                .store(true, std::sync::atomic::Ordering::Release);
         }
         undone
     }
@@ -1038,12 +1062,20 @@ impl Engine {
 
     /// 添加用户词（拼音可以是 ni hao / nihao / xi'an）。
     pub fn add_user_word(&self, pinyin: &str, word: &str, freq: f64) -> Result<()> {
-        self.lexicon.add(pinyin, word, freq)
+        self.lexicon.add(pinyin, word, freq)?;
+        self.learning_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
     }
 
     /// 删除用户词，返回是否删掉了。
     pub fn remove_user_word(&self, word: &str) -> bool {
-        self.lexicon.remove(word)
+        let removed = self.lexicon.remove(word);
+        if removed {
+            self.learning_dirty
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        removed
     }
 
     /// 忘掉学过的一个词（候选框里 Ctrl+Delete）：用户词库里的这个词、它的选词热度、
@@ -1070,6 +1102,10 @@ impl Engine {
             if *last == word {
                 last.clear();
             }
+        }
+        if forgot {
+            self.learning_dirty
+                .store(true, std::sync::atomic::Ordering::Release);
         }
         forgot
     }

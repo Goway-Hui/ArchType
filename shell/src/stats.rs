@@ -6,6 +6,7 @@
 
 use std::ffi::CString;
 use std::path::Path;
+use std::sync::Mutex;
 
 use archtype_core::stats::SENSITIVE;
 use archtype_core::stats_ffi::{
@@ -21,10 +22,10 @@ const PLATFORM_KEY: i32 = 2;
 const PLATFORM_KEY: i32 = 1;
 
 pub struct Stats {
-    handle: *mut ArchtypeStats,
+    handle: Mutex<*mut ArchtypeStats>,
 }
 
-// SAFETY: 记录器内部有自己的锁和写文件线程；外壳只在主线程上调这几个函数。
+// SAFETY: 裸指针由内部 `Mutex` 串行化访问，不会在多线程间形成并发 `&mut` 别名。
 unsafe impl Send for Stats {}
 unsafe impl Sync for Stats {}
 
@@ -36,7 +37,9 @@ impl Stats {
         if handle.is_null() {
             return None;
         }
-        let stats = Self { handle };
+        let stats = Self {
+            handle: Mutex::new(handle),
+        };
         stats.set_enabled(enabled);
         Some(stats)
     }
@@ -44,32 +47,44 @@ impl Stats {
     /// 降级用的空记录器（例如 Windows AppContainer 沙箱里数据目录不可写时，避免 panic 拖垮宿主）。
     pub fn disabled() -> Self {
         Self {
-            handle: std::ptr::null_mut(),
+            handle: Mutex::new(std::ptr::null_mut()),
         }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, *mut ArchtypeStats> {
+        self.handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        if self.handle.is_null() {
+        let handle = *self.lock();
+        if handle.is_null() {
             return;
         }
-        unsafe { archtype_stats_set_enabled(self.handle, i32::from(enabled)) };
+        unsafe { archtype_stats_set_enabled(handle, i32::from(enabled)) };
     }
 
     pub fn enabled(&self) -> bool {
-        if self.handle.is_null() {
+        let handle = *self.lock();
+        if handle.is_null() {
             return false;
         }
-        unsafe { archtype_stats_enabled(self.handle) != 0 }
+        unsafe { archtype_stats_enabled(handle) != 0 }
     }
 
     /// 一次物理按键（macOS 为 `NSEvent.keyCode`，Windows 为 Win32 `VK_*`）。
     pub fn record_key(&self, key_code: u16, sensitive: bool) {
-        if self.handle.is_null() || !self.enabled() || sensitive {
+        if sensitive {
+            return;
+        }
+        let handle = *self.lock();
+        if handle.is_null() || unsafe { archtype_stats_enabled(handle) } == 0 {
             return;
         }
         unsafe {
             archtype_stats_key(
-                self.handle,
+                handle,
                 PLATFORM_KEY,
                 u32::from(key_code),
                 1,
@@ -88,7 +103,7 @@ impl Stats {
         candidate_index: usize,
         sensitive: bool,
     ) {
-        if self.handle.is_null() || !self.enabled() || sensitive {
+        if sensitive {
             return;
         }
         let Ok(text) = CString::new(text) else {
@@ -96,9 +111,13 @@ impl Stats {
         };
         let source = CString::new(source).unwrap_or_default();
         let scheme = CString::new(scheme).unwrap_or_default();
+        let handle = *self.lock();
+        if handle.is_null() || unsafe { archtype_stats_enabled(handle) } == 0 {
+            return;
+        }
         unsafe {
             archtype_stats_commit(
-                self.handle,
+                handle,
                 text.as_ptr(),
                 source.as_ptr(),
                 scheme.as_ptr(),
@@ -111,29 +130,32 @@ impl Stats {
 
     /// 把攒着的计数交给写文件线程（失焦、退出时调）。
     pub fn flush(&self) {
-        if self.handle.is_null() || !self.enabled() {
+        let handle = *self.lock();
+        if handle.is_null() || unsafe { archtype_stats_enabled(handle) } == 0 {
             return;
         }
         unsafe {
-            archtype_stats_flush(self.handle, archtype_stats_now_ms());
+            archtype_stats_flush(handle, archtype_stats_now_ms());
         }
     }
 
     /// 等写文件线程写完（退出前用）。
     pub fn wait(&self, timeout_ms: i64) {
-        if self.handle.is_null() {
+        let handle = *self.lock();
+        if handle.is_null() {
             return;
         }
         unsafe {
-            archtype_stats_wait(self.handle, timeout_ms);
+            archtype_stats_wait(handle, timeout_ms);
         }
     }
 }
 
 impl Drop for Stats {
     fn drop(&mut self) {
-        if !self.handle.is_null() {
-            unsafe { archtype_stats_free(self.handle) };
+        let handle = *self.lock();
+        if !handle.is_null() {
+            unsafe { archtype_stats_free(handle) };
         }
     }
 }

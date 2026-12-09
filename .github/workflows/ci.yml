@@ -77,7 +77,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - run: for script in install.sh scripts/*.sh; do bash -n "$script"; done
+      - run: for script in install.sh scripts/*.sh macos/*.sh .github/scripts/*.sh; do bash -n "$script"; done
       - run: bash scripts/test-install.sh
       # 设置契约：spec/ 自检 + 设置界面对照（fcitx5 插件在「插件」任务的 addon-test.sh 里对照）
       - run: python3 scripts/test-config-contract.py
@@ -117,7 +117,7 @@ jobs:
       # nsh CLI 不在 crates.io（那里是同名的旧库），用官方安装脚本取 GitHub 发布；
       # 80 MB 的包装一次缓存起来，版本变了 key 跟着变
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         id: nsh-cli
         with:
           path: |
@@ -767,14 +767,14 @@ jobs:
           name: data
           path: dist/data
       - name: Windows 外壳静态检查（Clippy）
-        run: cargo clippy --manifest-path win-rs/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path win-rs/Cargo.toml --all-targets --locked -- -D warnings
       - name: 编译（TSF DLL + archtype.exe，64 位 + 32 位）
         run: |
           rustup target add i686-pc-windows-msvc
-          cargo build --release --manifest-path win-rs/Cargo.toml
-          cargo build --release --target i686-pc-windows-msvc --manifest-path win-rs/Cargo.toml
+          cargo build --release --locked --manifest-path win-rs/Cargo.toml
+          cargo build --release --locked --target i686-pc-windows-msvc --manifest-path win-rs/Cargo.toml
       - name: 外壳单元测试（输入法列表的值名与 LCID）
-        run: cargo test --release --manifest-path win-rs/Cargo.toml --lib
+        run: cargo test --release --locked --manifest-path win-rs/Cargo.toml --lib
       - name: 自检（载入词库打 nihao）
         shell: pwsh
         run: |
@@ -839,13 +839,14 @@ jobs:
       - name: 构建设置界面（Windows）
         shell: pwsh
         run: |
-          cargo clippy --manifest-path settings-nsh/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path settings-nsh/Cargo.toml --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw "settings-nsh Windows clippy 失败" }
-          cargo test --manifest-path settings-nsh/Cargo.toml
+          cargo test --manifest-path settings-nsh/Cargo.toml --locked
           if ($LASTEXITCODE -ne 0) { throw "settings-nsh Windows test 失败" }
           $nshDir = Join-Path $env:LOCALAPPDATA "nsh"
           $nsh = (Get-ChildItem $nshDir -Recurse -Filter nsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $env:CARGO_PROFILE_RUNNER_STRIP = "symbols"
           Push-Location settings-nsh
           & $nsh package --target windows --app-version $version --icon ../icons/windows/archtype.png -o .nsh/out
           if ($LASTEXITCODE -ne 0) { throw "nsh package 失败" }
@@ -1015,38 +1016,39 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # 「这一版要注意」每次发版前写上这一版的变化（旧设置界面发完就删，见 0.6.1）
-          cat > notes.md <<EOF
+          cat > notes.md <<'EOF'
           ## 这一版要注意
 
-          - **大幅瘦身安装包与数据体积（整体减小约 40%）**：词级语言模型 \`words.lm\` 升级为 WTLM v2 量化紧凑格式（\`uleb128\` 差分索引 + 定点量化，原始体积 36.67 MB → 14.88 MB、压缩后省约 10 MB，11 组真实排序评测与全部不变量零回归且 100% 兼容旧版 v1）；词库 \`lexicon.tsv\` 改用 \`compact-v1\` 无损紧凑文本格式（单字默认拼音省略 + 按词前缀排序，原始体积 27.45 MB → 15.33 MB、压缩后省约 3.6 MB）；同时提升 Arch / Debian / RPM / Windows / macOS 各平台压缩等级并补齐 Release LTO 与符号裁剪。
+          - **大幅瘦身安装包与数据体积（整体减小约 40%）**：词级语言模型 `words.lm` 升级为 WTLM v2 量化紧凑格式（`uleb128` 差分索引 + 定点量化，原始体积 36.67 MB → 14.88 MB、压缩后省约 10 MB，11 组真实排序评测与全部不变量零回归且 100% 兼容旧版 v1）；词库 `lexicon.tsv` 改用 `compact-v1` 无损紧凑文本格式（单字默认拼音省略 + 按词前缀排序，原始体积 27.45 MB → 15.33 MB、压缩后省约 3.6 MB）；同时提升 Arch / Debian / RPM / Windows / macOS 各平台压缩等级并补齐 Release LTO 与符号裁剪。
           - **修复设置界面粉白配色即时刷新**：修正设置界面按钮、徽章、步进器、进度条与热力键帽的细粒度响应式更新，切换「蓝白 / 粉白」配色时页面内所有控件立即同步变色。
 
           ## 安装（Windows、macOS、Ubuntu / Debian、deepin、Arch Linux、Fedora、NixOS）
 
-          Windows 10 1809+ / 11：下载 \`ArchType-<版本>-x64.msi\` 安装，x64 和 32 位应用共用这一个包；装完语言列表里就有「ArchType 拼音」，没有中文语言的话先在系统设置里加中文（简体）。
-          macOS 12+（Apple 芯片 / Intel）：下载 \`ArchType-<版本>-macos.pkg\` 双击安装（装到 \`~/Library/Input Methods\`，无需管理员密码），或运行下方一键命令。
+          Windows 10 1809+ / 11：下载 `ArchType-<版本>-x64.msi` 安装，x64 和 32 位应用共用这一个包；装完语言列表里就有「ArchType 拼音」，没有中文语言的话先在系统设置里加中文（简体）。
+          macOS 12+（Apple 芯片 / Intel）：下载 `ArchType-<版本>-macos.pkg` 双击安装（装到 `~/Library/Input Methods`，无需管理员密码），或运行下方一键命令。
 
           一行命令（下载对应发行版的安装包、装好、加进 fcitx5 输入法列表）：
 
-          \`\`\`bash
-          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh | bash
-          \`\`\`
+          ```bash
+          curl -fsSL https://raw.githubusercontent.com/__REPO__/main/install.sh | bash
+          ```
 
-          或者手动下载和你系统对应的一个 \`archtype_<版本>_<发行版>_<架构>.deb\`（词库已经在包里），然后 \`sudo apt install ./archtype_*.deb\`。
+          或者手动下载和你系统对应的一个 `archtype_<版本>_<发行版>_<架构>.deb`（词库已经在包里），然后 `sudo apt install ./archtype_*.deb`。
           Ubuntu / Debian 的 deb 和 Fedora RPM 有 x86_64（amd64）和 arm64（aarch64）两种，一键脚本按本机架构选；Arch 包和 deepin 包只有 x86_64。
-          Arch Linux / EndeavourOS / Garuda / CachyOS：一键脚本用 pacman 安装对应包，不替你整机升级；依赖装不上时按提示先运行 \`sudo pacman -Syu\`。
+          Arch Linux / EndeavourOS / Garuda / CachyOS：一键脚本用 pacman 安装对应包，不替你整机升级；依赖装不上时按提示先运行 `sudo pacman -Syu`。
           Fedora 43 / 44 / 45：自动选择与系统版本一致的 RPM。Debian 13、Ubuntu 24.04 / 26.04 及明确声明兼容基线的衍生版、deepin 25 使用对应 deb。
           Manjaro：按安装说明在本机用 makepkg 打包；openSUSE Tumbleweed：按安装说明从源码构建。
-          NixOS（x86_64、aarch64）：flake 输入写 \`github:${GITHUB_REPOSITORY}/release\`（跟正式版）或 \`github:${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}\`（锁这一版），把 \`inputs.archtype.packages.<system>.default\` 加进 \`i18n.inputMethod.fcitx5.addons\`，见[安装说明](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/INSTALL.md#nixos--nix)。
-          完整步骤见 [README](https://github.com/${GITHUB_REPOSITORY}#安装)。
+          NixOS（x86_64、aarch64）：flake 输入写 `github:__REPO__/release`（跟正式版）或 `github:__REPO__/__REF__`（锁这一版），把 `inputs.archtype.packages.<system>.default` 加进 `i18n.inputMethod.fcitx5.addons`，见[安装说明](https://github.com/__REPO__/blob/main/docs/INSTALL.md#nixos--nix)。
+          完整步骤见 [README](https://github.com/__REPO__#安装)。
 
           安装包里的词库来自 [rime-ice](https://github.com/iDvel/rime-ice)（GPL-3.0），词频另用了 [Tatoeba](https://tatoeba.org) 的中文句子（CC BY 2.0 FR）统计，词级语言模型 words.lm 和整句增强模型 nnlm.bin 是 CC BY-SA 4.0；详见安装包里的 DATA-SOURCE.txt。
           五笔 86 码表 wubi86.tsv 来自 [rime-wubi](https://github.com/rime/rime-wubi)（LGPL-3.0），作者和钉死的提交见随包的 WUBI-AUTHORS、WUBI-SOURCE.txt。
 
-          可选词库：\`archtype-data-wanxiang-*.tar.gz\` 是从[万象拼音](https://github.com/amzxyz/rime_wanxiang)（CC BY 4.0）转换的词库，不在安装包里。
-          想用的话在「ArchType 设置 → 输入 → 词库」里选「万象拼音」并下载，或运行 \`archtype-config --install-lexicon wanxiang\`；随时可以切回默认的雾凇。
+          可选词库：`archtype-data-wanxiang-*.tar.gz` 是从[万象拼音](https://github.com/amzxyz/rime_wanxiang)（CC BY 4.0）转换的词库，不在安装包里。
+          想用的话在「ArchType 设置 → 输入 → 词库」里选「万象拼音」并下载，或运行 `archtype-config --install-lexicon wanxiang`；随时可以切回默认的雾凇。
 
           EOF
+          sed -i "s|__REPO__|${GITHUB_REPOSITORY}|g; s|__REF__|${GITHUB_REF_NAME}|g" notes.md
           extra=()
           # 「这一版要注意」单独传一份（RELEASE-NOTES.md）：各端检查更新从这里取更新说明，不用问 GitHub 接口
           awk '/^## 这一版要注意/{on=1} on && /^## / && !/^## 这一版要注意/{exit} on' notes.md > dist/RELEASE-NOTES.md

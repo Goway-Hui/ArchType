@@ -23,6 +23,7 @@ namespace archtype {
 // 文本文件是头部一行注释；words.lm（WTLM 版本 1 / 2）是词表的 1 号词。版本是点分隔的数字，逐段按数字比。
 
 inline constexpr std::string_view kDataMarkerKey = "archtype-data:";
+inline constexpr std::string_view kLegacyDataMarkerKey = "wowtype-data:";
 inline constexpr std::size_t kDataMarkerScanBytes = 4096;
 
 struct DataMarker {
@@ -71,13 +72,18 @@ inline int compareDataVersions(std::string_view a, std::string_view b) {
     return 0;
 }
 
-/// 解析 `... archtype-data: 名字 版本 [来源]`（到换行或 \0 为止）。
+/// 解析 `... archtype-data: 名字 版本 [来源]`（兼容旧前缀 `wowtype-data:`，到换行或 \0 为止）。
 inline std::optional<DataMarker> parseDataMarker(std::string_view text) {
-    const std::size_t at = text.find(kDataMarkerKey);
+    std::string_view key = kDataMarkerKey;
+    std::size_t at = text.find(kDataMarkerKey);
     if (at == std::string_view::npos) {
-        return std::nullopt;
+        key = kLegacyDataMarkerKey;
+        at = text.find(kLegacyDataMarkerKey);
+        if (at == std::string_view::npos) {
+            return std::nullopt;
+        }
     }
-    std::string_view rest = text.substr(at + kDataMarkerKey.size());
+    std::string_view rest = text.substr(at + key.size());
     rest = rest.substr(0, std::min(rest.find_first_of(std::string_view("\n\r\0", 3)), rest.size()));
     if (rest.empty() || rest.front() != ' ') {
         return std::nullopt;
@@ -137,12 +143,16 @@ inline std::optional<DataMarker> scanDataMarker(std::string_view head) {
             return std::nullopt;
         }
         const std::string_view word = head.substr(at + 1, len);
-        if (word.substr(0, kDataMarkerKey.size()) != kDataMarkerKey) {
+        if (word.substr(0, kDataMarkerKey.size()) != kDataMarkerKey &&
+            word.substr(0, kLegacyDataMarkerKey.size()) != kLegacyDataMarkerKey) {
             return std::nullopt;
         }
         return parseDataMarker(word);
     }
-    const std::size_t at = head.find(kDataMarkerKey);
+    std::size_t at = head.find(kDataMarkerKey);
+    if (at == std::string_view::npos) {
+        at = head.find(kLegacyDataMarkerKey);
+    }
     if (at == std::string_view::npos ||
         head.find_first_of(std::string_view("\n\r\0", 3), at) == std::string_view::npos) {
         return std::nullopt;

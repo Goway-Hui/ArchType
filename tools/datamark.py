@@ -9,8 +9,8 @@
 标记是一串 `archtype-data: <名字> <版本> [来源]`：
 - 文本文件（TSV、英文词表）：头部一行注释 `# archtype-data: ...`。第一行本来就是注释时插在第二行
   （0.4.0 的插件按第一行认旧副本，照样管用），否则插在第一行。读这些文件的代码都把 # 开头的行跳过。
-- words.lm（WTLM 版本 1）：词表 1 号词就是这一串（0 号是 <s>），原来的词编号顺延，格式版本不变，
-  0.4.0 的读取代码照样能读。和 core/src/wordlm.rs 的 set_data_marker 一样。
+- words.lm（WTLM 版本 1 / 2）：词表 1 号词就是这一串（0 号是 <s>），原来的词编号顺延，格式版本不变。
+  和 core/src/wordlm.rs 的 set_data_marker 一样。
 - 别的二进制文件：自己把这一串写在前 4096 字节里，以 \\n 或 \\0 结尾（这个工具不改它们）。
 版本是点分隔的数字（数据日期 + 修订号，如 2026.11.14.5），逐段按数字比。
 
@@ -155,7 +155,8 @@ def stamp_text(data, line):
     head = 0
     while head < len(lines) and head < 32 and lines[head].startswith(b"#"):
         head += 1
-    lines = [l for i, l in enumerate(lines) if i >= head or KEY.encode() not in l]
+    all_keys = (KEY.encode(),) + tuple(k.encode() for k in LEGACY_KEYS)
+    lines = [l for i, l in enumerate(lines) if i >= head or not any(k in l for k in all_keys)]
     at = 1 if lines and lines[0].startswith(b"#") else 0
     if at == 1 and not lines[0].endswith(b"\n"):
         lines[0] += b"\n"

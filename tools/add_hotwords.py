@@ -56,24 +56,27 @@ def main():
     raised = 0
     removed = 0
     out = sys.stdout
-    for line in open(args.lexicon, encoding="utf-8"):
-        cols = line.rstrip("\n").split("\t")
-        if len(cols) >= 3 and not line.startswith("#") and cols[1] in blocked:
-            removed += 1
-            continue
-        if len(cols) >= 3 and not line.startswith("#") and cols[1] in hot:
-            seen.setdefault(cols[1], set()).add(" ".join(cols[0].split()))
-            target = hot[cols[1]][1]
-            try:
-                freq = float(cols[2])
-            except ValueError:
-                freq = 0.0
-            if freq < target:
-                cols[2] = str(target)
-                raised += 1
-            out.write("\t".join(cols) + "\n")
-        else:
-            out.write(line)
+    with open(args.lexicon, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("# archtype-lexicon:"):
+                sys.exit("add_hotwords.py 只接受标准 3 列 lexicon.tsv，请先用 tools/compact-lexicon.py --expand 展开")
+            cols = line.rstrip("\n").split("\t")
+            if len(cols) >= 3 and not line.startswith("#") and cols[1] in blocked:
+                removed += 1
+                continue
+            if len(cols) >= 3 and not line.startswith("#") and cols[1] in hot:
+                seen.setdefault(cols[1], set()).add(" ".join(cols[0].split()))
+                target = hot[cols[1]][1]
+                try:
+                    freq = float(cols[2])
+                except ValueError:
+                    freq = 0.0
+                if freq < target:
+                    cols[2] = str(target)
+                    raised += 1
+                out.write("\t".join(cols) + "\n")
+            else:
+                out.write(line)
     added = 0
     for word, (readings, freq) in hot.items():
         if word in blocked:

@@ -128,7 +128,7 @@ curl -fsSL https://raw.githubusercontent.com/Goway-Hui/ArchType/main/install.sh 
 
 它会：
 
-1. 下载和你系统对应的最新安装包（内置词库、模型与原生设置界面，约 55 MB），按 `SHA256SUMS` 校验
+1. 下载和你系统对应的最新安装包（内置词库、模型与原生设置界面，约 33–38 MB），按 `SHA256SUMS` 校验
 2. 用系统的包管理器（`apt-get`、`pacman`、`dnf`）装上，顺带装好 fcitx5 和设置界面要用的 GTK 4。Arch 不会替你整机升级，提示依赖不满足时先 `sudo pacman -Syu`
 3. 输入法框架还不是 fcitx5（Ubuntu 默认是 IBus）时，问你要不要用 `im-config` 切过去（deepin 默认就是 fcitx5，不动）
 4. 把 ArchType 加进 fcitx5 的输入法列表；fcitx5 正在运行的话会先重启它一次（3、4 两步是 `archtype-config --setup` 做的，直接装包的话在「ArchType 设置」第一页点「一键设置」一样）
@@ -177,7 +177,7 @@ dpkg --print-architecture                      # amd64 或 arm64
 sudo apt install ./archtype_*.deb
 ```
 
-`apt` 会顺带装上设置界面要用的 GTK 4、libadwaita 和 WebKitGTK（设置界面是 Rust + NSH 写的原生程序，不用 Python）。
+`apt` 会顺带装上设置界面要用的 GTK 4（设置界面是 Rust + NSH 写的原生程序，不用 Python）。
 装完打开应用菜单里的「ArchType 设置」，点第一页的「一键设置」（或者在终端运行 `archtype-config --setup`）：
 输入法框架还不是 fcitx5 时问你要不要用 `im-config` 切过去（之后注销重新登录），fcitx5 正在运行的话问你要不要重启它，
 再把 ArchType 加进输入法列表。
@@ -193,7 +193,7 @@ sudo dnf install ./archtype-*.rpm
 archtype-config --setup             # 把 ArchType 加进 fcitx5 的输入法列表（fcitx5 在跑时会问要不要重启它）
 ```
 
-`dnf` 会顺带装上 fcitx5 和设置界面要用的 GTK 4、libadwaita、WebKitGTK。
+`dnf` 会顺带装上 fcitx5 和设置界面要用的 GTK 4。
 还没在用 fcitx5 的话，先 `sudo dnf install fcitx5 fcitx5-configtool fcitx5-gtk fcitx5-qt fcitx5-autostart` 并重新登录。
 
 ###### NixOS / Nix

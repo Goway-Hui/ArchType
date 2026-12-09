@@ -30,7 +30,7 @@ pub(crate) fn set_last_error(message: impl Into<String>) {
     let text = message.into().replace('\0', " ");
     let value = CString::new(text)
         .unwrap_or_else(|_| CString::new("unknown error").expect("static error string"));
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = value);
+    let _ = LAST_ERROR.try_with(|slot| *slot.borrow_mut() = value);
 }
 
 /// 拦截 Rust panic，避免跨 `extern "C"` 边界中止宿主输入法进程；触发时记下原因并返回兜底值。
@@ -813,10 +813,12 @@ pub unsafe extern "C" fn archtype_engine_shuangpin_display(
             .shuangpin_display(input)
             .and_then(|s| CString::new(s).ok())
         {
-            Some(text) => SEGMENTED.with(|slot| {
-                *slot.borrow_mut() = text;
-                slot.borrow().as_ptr()
-            }),
+            Some(text) => SEGMENTED
+                .try_with(|slot| {
+                    *slot.borrow_mut() = text;
+                    slot.borrow().as_ptr()
+                })
+                .unwrap_or(ptr::null()),
             None => ptr::null(),
         }
     })
@@ -897,15 +899,19 @@ thread_local! {
 /// ASCII 标点转中文标点。返回的指针在下一次调用前有效，未收录返回 NULL。
 #[no_mangle]
 pub extern "C" fn archtype_fullwidth_punct(code: c_int) -> *const c_char {
-    let Some(ch) = char::from_u32(code as u32) else {
-        return ptr::null();
-    };
-    let Some(text) = crate::symbols::fullwidth_punct(ch) else {
-        return ptr::null();
-    };
-    PUNCT_BUF.with(|slot| {
-        *slot.borrow_mut() = CString::new(text).unwrap_or_default();
-        slot.borrow().as_ptr()
+    ffi_guard(ptr::null(), || {
+        let Some(ch) = char::from_u32(code as u32) else {
+            return ptr::null();
+        };
+        let Some(text) = crate::symbols::fullwidth_punct(ch) else {
+            return ptr::null();
+        };
+        PUNCT_BUF
+            .try_with(|slot| {
+                *slot.borrow_mut() = CString::new(text).unwrap_or_default();
+                slot.borrow().as_ptr()
+            })
+            .unwrap_or(ptr::null())
     })
 }
 
@@ -913,25 +919,29 @@ pub extern "C" fn archtype_fullwidth_punct(code: c_int) -> *const c_char {
 /// 返回 NULL 表示原样上屏这个 ASCII 字符。指针在下一次调用前有效。
 #[no_mangle]
 pub extern "C" fn archtype_punct(code: c_int, style: c_int, prev: c_int) -> *const c_char {
-    let Some(ch) = char::from_u32(code as u32) else {
-        return ptr::null();
-    };
-    let style = if style == 1 {
-        crate::symbols::PunctStyle::Halfwidth
-    } else {
-        crate::symbols::PunctStyle::Fullwidth
-    };
-    let prev = if prev > 0 {
-        char::from_u32(prev as u32)
-    } else {
-        None
-    };
-    let Some(text) = crate::symbols::punct(ch, style, prev) else {
-        return ptr::null();
-    };
-    PUNCT_BUF.with(|slot| {
-        *slot.borrow_mut() = CString::new(text).unwrap_or_default();
-        slot.borrow().as_ptr()
+    ffi_guard(ptr::null(), || {
+        let Some(ch) = char::from_u32(code as u32) else {
+            return ptr::null();
+        };
+        let style = if style == 1 {
+            crate::symbols::PunctStyle::Halfwidth
+        } else {
+            crate::symbols::PunctStyle::Fullwidth
+        };
+        let prev = if prev > 0 {
+            char::from_u32(prev as u32)
+        } else {
+            None
+        };
+        let Some(text) = crate::symbols::punct(ch, style, prev) else {
+            return ptr::null();
+        };
+        PUNCT_BUF
+            .try_with(|slot| {
+                *slot.borrow_mut() = CString::new(text).unwrap_or_default();
+                slot.borrow().as_ptr()
+            })
+            .unwrap_or(ptr::null())
     })
 }
 
@@ -1283,10 +1293,12 @@ pub unsafe extern "C" fn archtype_segment_input(
             return ptr::null();
         };
         match crate::preedit::segment_input(input, pinyin).and_then(|s| CString::new(s).ok()) {
-            Some(text) => SEGMENTED.with(|slot| {
-                *slot.borrow_mut() = text;
-                slot.borrow().as_ptr()
-            }),
+            Some(text) => SEGMENTED
+                .try_with(|slot| {
+                    *slot.borrow_mut() = text;
+                    slot.borrow().as_ptr()
+                })
+                .unwrap_or(ptr::null()),
             None => ptr::null(),
         }
     })
@@ -1314,10 +1326,12 @@ pub unsafe extern "C" fn archtype_custom_code(
             crate::lexicon::normalize_code(text)
         };
         match code.and_then(|s| CString::new(s).ok()) {
-            Some(code) => CUSTOM_CODE.with(|slot| {
-                *slot.borrow_mut() = code;
-                slot.borrow().as_ptr()
-            }),
+            Some(code) => CUSTOM_CODE
+                .try_with(|slot| {
+                    *slot.borrow_mut() = code;
+                    slot.borrow().as_ptr()
+                })
+                .unwrap_or(ptr::null()),
             None => ptr::null(),
         }
     })
@@ -1340,10 +1354,12 @@ pub unsafe extern "C" fn archtype_guess_pinyin(
         }
         let lexicon = unsafe { std::slice::from_raw_parts(lexicon.cast::<u8>(), len) };
         match crate::lexicon::guess_pinyin(lexicon, word).and_then(|s| CString::new(s).ok()) {
-            Some(code) => CUSTOM_CODE.with(|slot| {
-                *slot.borrow_mut() = code;
-                slot.borrow().as_ptr()
-            }),
+            Some(code) => CUSTOM_CODE
+                .try_with(|slot| {
+                    *slot.borrow_mut() = code;
+                    slot.borrow().as_ptr()
+                })
+                .unwrap_or(ptr::null()),
             None => ptr::null(),
         }
     })
@@ -1352,7 +1368,9 @@ pub unsafe extern "C" fn archtype_guess_pinyin(
 /// 最近一次错误。返回的指针在下一次调用本 API 前有效。
 #[no_mangle]
 pub extern "C" fn archtype_last_error() -> *const c_char {
-    LAST_ERROR.with(|slot| slot.borrow().as_ptr())
+    LAST_ERROR
+        .try_with(|slot| slot.borrow().as_ptr())
+        .unwrap_or(c"no error".as_ptr())
 }
 
 /// C 接口版本：主版本 * 1000 + 次版本。

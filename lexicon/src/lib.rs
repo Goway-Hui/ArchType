@@ -195,6 +195,16 @@ fn safe_tar_path(tarball: &str) -> String {
     }
 }
 
+fn tar_local_args(args: &[&str]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len() + 2);
+    // GNU tar（Linux）遇到含冒号的路径会当成远程主机 `HOST:FILE` 调起 rsh/ssh；
+    // macOS / Windows 系统自带的 bsdtar 不认 `--force-local`（也不支持冒号远程语法）
+    #[cfg(target_os = "linux")]
+    out.push("--force-local".to_string());
+    out.extend(args.iter().map(|s| (*s).to_string()));
+    out
+}
+
 /// 列出 tar 成员并校验无符号链接/硬链接/特殊设备文件（解包前校验用）。
 fn tar_members(tarball: &str) -> Result<Vec<String>, String> {
     let safe_path = safe_tar_path(tarball);
@@ -202,7 +212,7 @@ fn tar_members(tarball: &str) -> Result<Vec<String>, String> {
     let mut vcmd = Command::new("tar");
     archtype_net::hide_console(&mut vcmd);
     let vout = vcmd
-        .args(["-tvzf", &safe_path])
+        .args(tar_local_args(&["-tvzf", &safe_path]))
         .output()
         .map_err(|error| format!("跑不了 tar：{error}"))?;
     if !vout.status.success() {
@@ -225,17 +235,24 @@ fn tar_members(tarball: &str) -> Result<Vec<String>, String> {
     let mut cmd = Command::new("tar");
     archtype_net::hide_console(&mut cmd);
     let output = cmd
-        .args(["-tzf", &safe_path])
+        .args(tar_local_args(&["-tzf", &safe_path]))
         .output()
         .map_err(|error| format!("跑不了 tar：{error}"))?;
     if !output.status.success() {
         return Err("读不了词库包".to_string());
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|line| line.trim_end_matches('/').to_string())
-        .filter(|line| !line.is_empty() && line != ".")
-        .collect())
+    let mut members = Vec::new();
+    for raw in String::from_utf8_lossy(&output.stdout).lines() {
+        if raw.starts_with('/') || raw.contains("..") {
+            return Err(format!("词库包里有不安全的路径 {raw}，不安装"));
+        }
+        let cleaned = raw.trim_end_matches('/');
+        if cleaned.is_empty() || cleaned == "." {
+            continue;
+        }
+        members.push(cleaned.to_string());
+    }
+    Ok(members)
 }
 
 /// 从 tar.gz 装上词库（只认可白名单里的文件，并校验 `lexicon.tsv` 格式与最低词条数），返回版本号。
@@ -265,7 +282,7 @@ pub fn install_pack_with_min(
     let mut cmd = Command::new("tar");
     archtype_net::hide_console(&mut cmd);
     let status = cmd
-        .args(["-xzf", &safe_path, "-C", &staging])
+        .args(tar_local_args(&["-xzf", &safe_path, "-C", &staging]))
         .status()
         .map_err(|error| format!("跑不了 tar：{error}"))?;
     if !status.success() {

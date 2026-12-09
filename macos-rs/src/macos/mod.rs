@@ -154,6 +154,7 @@ fn run_input_method() {
         }
     });
     application.run();
+    app::shutdown();
     std::mem::forget(server);
 }
 

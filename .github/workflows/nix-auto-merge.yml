@@ -5,7 +5,7 @@ name: Nix 跟版自动合并
 # 发版收尾不用每次手动点。别的 PR 不受影响。
 on:
   pull_request:
-    types: [opened]
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: write
@@ -22,9 +22,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_BRANCH_TOKEN || github.token }}
         run: |
+          old_main=$(gh api "repos/${{ github.repository }}/git/refs/heads/main" -q .object.sha)
+          old_release=$(gh api "repos/${{ github.repository }}/git/refs/heads/release" -q .object.sha 2>/dev/null || true)
           gh pr merge --squash --delete-branch "${{ github.event.pull_request.number }}" \
             --repo "${{ github.repository }}"
-          # 若 release 分支正指在合并前的 main 提交，顺手推进到合并后的 main，让 NixOS release 分支同步拿到新设置包哈希
-          new_main=$(gh api "repos/${{ github.repository }}/git/refs/heads/main" -q .object.sha)
-          gh api -X PATCH "repos/${{ github.repository }}/git/refs/heads/release" \
-            -f sha="$new_main" -F force=true >/dev/null 2>&1 || true
+          # 仅当 release 分支原本正好指在合并前的 main 提交上时，才同步推进到合并后的 main，
+          # 避免把 main 上未发布的新提交或预发布改动误推到 release 分支。
+          if [ -n "$old_release" ] && [ "$old_release" = "$old_main" ]; then
+            new_main=$(gh api "repos/${{ github.repository }}/git/refs/heads/main" -q .object.sha)
+            gh api -X PATCH "repos/${{ github.repository }}/git/refs/heads/release" \
+              -f sha="$new_main" -F force=true >/dev/null 2>&1 || true
+          fi

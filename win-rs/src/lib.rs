@@ -80,9 +80,11 @@ pub const GUID_UIELEMENT_CAT: GUID = GUID::from_u128(0x49d2f9cf_1f5e_11d7_a6d3_0
 pub const GUID_INPUTMODE_CAT: GUID = GUID::from_u128(0xccf05dd7_4a87_11d7_a6e2_00065b84435c);
 /// `GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER`（预编辑显示属性提供者）。
 pub const GUID_DISPLAY_ATTR_CAT: GUID = GUID::from_u128(0x046b8c80_1647_40f7_9b21_b93b81aabc1b);
+/// `GUID_TFCAT_TIPCAP_COMLESS`（免 COM 激活支持，用于未显式初始化 COM 的宿主线程）。
+pub const GUID_COMLESS_CAT: GUID = GUID::from_u128(0x364215d9_75bc_11d7_a6ef_00065b84435c);
 
 /// TSF TIP 所需注册的全部标准分类 GUID。
-pub const TSF_CATEGORIES: [GUID; 7] = [
+pub const TSF_CATEGORIES: [GUID; 8] = [
     GUID_TEXTSERVICE_CAT,
     GUID_KEYBOARD_CAT,
     GUID_SYSTRAY_CAT,
@@ -90,6 +92,7 @@ pub const TSF_CATEGORIES: [GUID; 7] = [
     GUID_UIELEMENT_CAT,
     GUID_INPUTMODE_CAT,
     GUID_DISPLAY_ATTR_CAT,
+    GUID_COMLESS_CAT,
 ];
 
 /// COM in-proc server 工厂入口（由 Windows COM 运行时调用）。
@@ -103,6 +106,9 @@ pub unsafe extern "system" fn DllGetClassObject(
     ppv: *mut *mut c_void,
 ) -> HRESULT {
     catch_unwind(AssertUnwindSafe(|| {
+        if !ppv.is_null() {
+            unsafe { *ppv = std::ptr::null_mut() };
+        }
         if rclsid.is_null() || riid.is_null() || ppv.is_null() {
             return E_INVALIDARG;
         }
@@ -126,7 +132,7 @@ pub extern "system" fn DllRegisterServer() -> HRESULT {
     catch_unwind(|| match register::register() {
         Ok(()) => S_OK,
         Err(error) => {
-            win_util::log(&format!("DllRegisterServer 失败：{error}"));
+            win_util::log(&format!("DllUnregisterServer 失败：{error}"));
             E_FAIL
         }
     })
@@ -138,7 +144,7 @@ pub extern "system" fn DllUnregisterServer() -> HRESULT {
     catch_unwind(|| match register::unregister() {
         Ok(()) => S_OK,
         Err(error) => {
-            win_util::log(&format!("DllRegisterServer 失败：{error}"));
+            win_util::log(&format!("DllUnregisterServer 失败：{error}"));
             E_FAIL
         }
     })

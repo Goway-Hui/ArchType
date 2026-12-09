@@ -29,25 +29,141 @@ def format_freq(value):
     return str(max(1, int(round(value))))
 
 
+def iter_lexicon(path):
+    """读取标准 3 列 TSV 或 compact-v1 词库，逐条产出 (pinyin, word, freq_float)。"""
+    compact = False
+    default_freq = None
+    default_py = {}
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.rstrip("\r\n")
+            if not line:
+                continue
+            if line.startswith("#"):
+                if line.startswith("# archtype-lexicon:"):
+                    parts = line[len("# archtype-lexicon:"):].strip().split()
+                    if parts and parts[0] == "compact-v1":
+                        compact = True
+                        for tok in parts[1:]:
+                            if tok.startswith("default-freq="):
+                                default_freq = parse_freq(tok.split("=", 1)[1])
+                continue
+            cols = line.split("\t")
+            if compact:
+                if len(cols) == 2 and default_freq is not None:
+                    py, word, freq = cols[0], cols[1], default_freq
+                elif len(cols) == 3:
+                    py, word, freq = cols[0], cols[1], parse_freq(cols[2])
+                else:
+                    continue
+                if freq is None or not word:
+                    continue
+                if len(word) == 1:
+                    if not py:
+                        continue
+                    if " " not in py and "'" not in py and word not in default_py:
+                        default_py[word] = py
+                else:
+                    if py == "":
+                        if not all(ch in default_py for ch in word):
+                            continue
+                        py = " ".join(default_py[ch] for ch in word)
+                    elif "." in py.split(" "):
+                        syls = py.split(" ")
+                        if len(syls) != len(word):
+                            continue
+                        expanded = []
+                        ok = True
+                        for ch, s in zip(word, syls):
+                            if s == ".":
+                                if ch not in default_py:
+                                    ok = False
+                                    break
+                                expanded.append(default_py[ch])
+                            else:
+                                expanded.append(s)
+                        if not ok:
+                            continue
+                        py = " ".join(expanded)
+                yield py, word, freq
+            else:
+                if len(cols) != 3:
+                    continue
+                freq = parse_freq(cols[2])
+                if freq is None:
+                    continue
+                yield cols[0], cols[1], freq
+
+
 class Lexicon:
     """按行读进 lexicon.tsv，记住每行原文；只有 set_freq 过的行写回时才重新格式化。"""
 
     def __init__(self, path):
         self.lines = []
         self.rows = []  # [行号, 拼音, 词, 频次]
+        compact = False
+        default_freq = None
+        default_py = {}
         with open(path, encoding="utf-8") as f:
             for line in f:
                 line = line.rstrip("\n")
                 self.lines.append(line)
-                if not line or line.startswith("#"):
+                if not line:
+                    continue
+                if line.startswith("#"):
+                    if line.startswith("# archtype-lexicon:"):
+                        parts = line[len("# archtype-lexicon:"):].strip().split()
+                        if parts and parts[0] == "compact-v1":
+                            compact = True
+                            for tok in parts[1:]:
+                                if tok.startswith("default-freq="):
+                                    default_freq = parse_freq(tok.split("=", 1)[1])
                     continue
                 cols = line.split("\t")
-                if len(cols) != 3:
-                    continue
-                freq = parse_freq(cols[2])
-                if freq is None:
-                    continue
-                self.rows.append([len(self.lines) - 1, cols[0], cols[1], freq])
+                if compact:
+                    if len(cols) == 2 and default_freq is not None:
+                        py, word, freq = cols[0], cols[1], default_freq
+                    elif len(cols) == 3:
+                        py, word, freq = cols[0], cols[1], parse_freq(cols[2])
+                    else:
+                        continue
+                    if freq is None or not word:
+                        continue
+                    if len(word) == 1:
+                        if not py:
+                            continue
+                        if " " not in py and "'" not in py and word not in default_py:
+                            default_py[word] = py
+                    else:
+                        if py == "":
+                            if not all(ch in default_py for ch in word):
+                                continue
+                            py = " ".join(default_py[ch] for ch in word)
+                        elif "." in py.split(" "):
+                            syls = py.split(" ")
+                            if len(syls) != len(word):
+                                continue
+                            expanded = []
+                            ok = True
+                            for ch, s in zip(word, syls):
+                                if s == ".":
+                                    if ch not in default_py:
+                                        ok = False
+                                        break
+                                    expanded.append(default_py[ch])
+                                else:
+                                    expanded.append(s)
+                            if not ok:
+                                continue
+                            py = " ".join(expanded)
+                    self.rows.append([len(self.lines) - 1, py, word, freq])
+                else:
+                    if len(cols) != 3:
+                        continue
+                    freq = parse_freq(cols[2])
+                    if freq is None:
+                        continue
+                    self.rows.append([len(self.lines) - 1, cols[0], cols[1], freq])
         self.changed = set()
 
     def readings_by_word(self):

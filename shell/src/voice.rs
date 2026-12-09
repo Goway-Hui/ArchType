@@ -5,6 +5,7 @@
 
 use std::ffi::{CStr, CString};
 use std::path::Path;
+use std::sync::Mutex;
 
 use archtype_core::voice_ffi::{
     archtype_voice_cancel, archtype_voice_free, archtype_voice_is_tap, archtype_voice_key_down,
@@ -17,10 +18,10 @@ pub use archtype_core::voice_ffi::{
 };
 
 pub struct Voice {
-    handle: *mut ArchtypeVoice,
+    handle: Mutex<*mut ArchtypeVoice>,
 }
 
-// SAFETY: 语音句柄内部有自己的锁和录音线程；外壳只在主线程上调这几个函数。
+// SAFETY: 裸指针由内部 `Mutex` 串行化访问，不会在多线程间形成并发 `&mut` 别名。
 unsafe impl Send for Voice {}
 unsafe impl Sync for Voice {}
 
@@ -33,7 +34,15 @@ impl Voice {
         if handle.is_null() {
             return None;
         }
-        Some(Self { handle })
+        Some(Self {
+            handle: Mutex::new(handle),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, *mut ArchtypeVoice> {
+        self.handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// 指定麦克风（cpal 的设备名）；空串 = 系统默认。下一次开麦生效。
@@ -41,29 +50,35 @@ impl Voice {
         let Ok(name) = CString::new(name) else {
             return;
         };
-        unsafe { archtype_voice_set_device(self.handle, name.as_ptr()) };
+        let handle = *self.lock();
+        unsafe { archtype_voice_set_device(handle, name.as_ptr()) };
     }
 
     pub fn key_down(&self) {
-        unsafe { archtype_voice_key_down(self.handle) };
+        let handle = *self.lock();
+        unsafe { archtype_voice_key_down(handle) };
     }
 
     pub fn key_up(&self) {
-        unsafe { archtype_voice_key_up(self.handle) };
+        let handle = *self.lock();
+        unsafe { archtype_voice_key_up(handle) };
     }
 
     pub fn cancel(&self) {
-        unsafe { archtype_voice_cancel(self.handle) };
+        let handle = *self.lock();
+        unsafe { archtype_voice_cancel(handle) };
     }
 
     /// 定时调用：推进状态机（点按模式的静音结束），返回 `VOICE_*` 状态。
     pub fn poll(&self) -> i32 {
-        unsafe { archtype_voice_poll(self.handle) }
+        let handle = *self.lock();
+        unsafe { archtype_voice_poll(handle) }
     }
 
     /// 上一次 poll 对应的文本。
     pub fn text(&self) -> String {
-        let ptr = unsafe { archtype_voice_text(self.handle) };
+        let handle = *self.lock();
+        let ptr = unsafe { archtype_voice_text(handle) };
         if ptr.is_null() {
             return String::new();
         }
@@ -74,23 +89,27 @@ impl Voice {
 
     /// 正在听时最近的音量，0–100。
     pub fn level(&self) -> i32 {
-        unsafe { archtype_voice_level(self.handle) }
+        let handle = *self.lock();
+        unsafe { archtype_voice_level(handle) }
     }
 
     /// 模型状态（`MODEL_*`）。
     pub fn model_state(&self) -> i32 {
-        unsafe { archtype_voice_model_state(self.handle) }
+        let handle = *self.lock();
+        unsafe { archtype_voice_model_state(handle) }
     }
 
     /// 是不是点按模式（松开热键后还在听）。
     pub fn is_tap(&self) -> bool {
-        unsafe { archtype_voice_is_tap(self.handle) != 0 }
+        let handle = *self.lock();
+        unsafe { archtype_voice_is_tap(handle) != 0 }
     }
 }
 
 impl Drop for Voice {
     fn drop(&mut self) {
-        unsafe { archtype_voice_free(self.handle) };
+        let handle = *self.lock();
+        unsafe { archtype_voice_free(handle) };
     }
 }
 

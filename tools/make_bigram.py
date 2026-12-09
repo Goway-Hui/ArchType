@@ -21,25 +21,15 @@ def main():
     ap.add_argument("--max-entries", type=int, default=200000)
     args = ap.parse_args()
 
+    import lexdata
+
     bigram = defaultdict(float)
-    with open(args.lexicon, encoding="utf-8") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) < 3:
-                continue
-            word, freq = parts[1], parts[2]
-            try:
-                freq = float(freq)
-            except ValueError:
-                continue
-            chars = list(word)
-            if len(chars) < 2:
-                continue
-            for a, b in zip(chars, chars[1:]):
-                bigram[(a, b)] += freq
+    for _pinyin, word, freq in lexdata.iter_lexicon(args.lexicon):
+        chars = list(word)
+        if len(chars) < 2:
+            continue
+        for a, b in zip(chars, chars[1:]):
+            bigram[(a, b)] += freq
 
     items = sorted(bigram.items(), key=lambda kv: -kv[1])
     items = [kv for kv in items if kv[1] >= args.min_count][: args.max_entries]

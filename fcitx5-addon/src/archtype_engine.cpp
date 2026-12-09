@@ -463,18 +463,22 @@ std::string shownText(const std::string &text) {
 class ArchtypeCandidateWord final : public fcitx::CandidateWord {
 public:
     /// shown 是 shownCandidate 画好的样子。
-    ArchtypeCandidateWord(ArchtypeEngine *engine, ArchtypeState *state,
+    ArchtypeCandidateWord(ArchtypeEngine *engine, fcitx::InputContext *ic, ArchtypeState *state,
                          std::size_t index, fcitx::Text shown)
-        : engine_(engine), state_(state), index_(index) {
+        : engine_(engine), ic_(ic->watch()), state_(state), index_(index) {
         setText(std::move(shown));
     }
 
     void select(fcitx::InputContext *inputContext) const override {
+        if (!ic_.get()) {
+            return;
+        }
         engine_->commitCandidate(inputContext, state_, index_);
     }
 
 private:
     ArchtypeEngine *engine_;
+    fcitx::TrackableObjectReference<fcitx::InputContext> ic_;
     ArchtypeState *state_;
     std::size_t index_;
 };
@@ -482,17 +486,22 @@ private:
 /// 展开面板的一行（一行里有好几个词）。
 class ArchtypeGridRow final : public fcitx::CandidateWord {
 public:
-    ArchtypeGridRow(ArchtypeEngine *engine, ArchtypeState *state, std::size_t row, fcitx::Text text)
-        : engine_(engine), state_(state), row_(row) {
+    ArchtypeGridRow(ArchtypeEngine *engine, fcitx::InputContext *ic, ArchtypeState *state,
+                    std::size_t row, fcitx::Text text)
+        : engine_(engine), ic_(ic->watch()), state_(state), row_(row) {
         setText(std::move(text));
     }
 
     void select(fcitx::InputContext *inputContext) const override {
+        if (!ic_.get()) {
+            return;
+        }
         engine_->selectGridRow(inputContext, state_, row_);
     }
 
 private:
     ArchtypeEngine *engine_;
+    fcitx::TrackableObjectReference<fcitx::InputContext> ic_;
     ArchtypeState *state_;
     std::size_t row_;
 };
@@ -500,18 +509,22 @@ private:
 /// 工具栏列表里的一项（菜单、剪贴板历史、常用语）。
 class ArchtypeToolWord final : public fcitx::CandidateWord {
 public:
-    ArchtypeToolWord(ArchtypeEngine *engine, ArchtypeState *state, std::size_t index,
-                    const std::string &text)
-        : engine_(engine), state_(state), index_(index) {
+    ArchtypeToolWord(ArchtypeEngine *engine, fcitx::InputContext *ic, ArchtypeState *state,
+                    std::size_t index, const std::string &text)
+        : engine_(engine), ic_(ic->watch()), state_(state), index_(index) {
         setText(fcitx::Text(text));
     }
 
     void select(fcitx::InputContext *inputContext) const override {
+        if (!ic_.get()) {
+            return;
+        }
         engine_->choosePanelItem(inputContext, state_, index_);
     }
 
 private:
     ArchtypeEngine *engine_;
+    fcitx::TrackableObjectReference<fcitx::InputContext> ic_;
     ArchtypeState *state_;
     std::size_t index_;
 };
@@ -681,7 +694,8 @@ namespace {
 /// 键盘上的翻页键由会话直接处理；这里接的是鼠标点翻页按钮、滚轮，和直接调候选列表的。
 class ArchtypeSessionList final : public fcitx::CommonCandidateList {
 public:
-    explicit ArchtypeSessionList(ArchtypeState *state) : state_(state) {}
+    ArchtypeSessionList(fcitx::InputContext *ic, ArchtypeState *state)
+        : ic_(ic->watch()), state_(state) {}
 
     void prev() override { act(ARCHTYPE_KEY_ACTION_PREV_PAGE); }
     void next() override { act(ARCHTYPE_KEY_ACTION_NEXT_PAGE); }
@@ -721,6 +735,9 @@ public:
 
 private:
     void act(uint32_t action) {
+        if (!ic_.get()) {
+            return;
+        }
         state_->sessionKey(0, 0, action);
         ArchtypeSessionView view{};
         view.size = sizeof(view);
@@ -732,6 +749,7 @@ private:
         mirror(view.page, view.cursor);
     }
 
+    fcitx::TrackableObjectReference<fcitx::InputContext> ic_;
     ArchtypeState *state_;
     bool mirroring_ = false;
 };
@@ -1345,12 +1363,8 @@ ArchtypeEngine::~ArchtypeEngine() {
             takeLoaded();
         } else {
             WLOG_W() << "ArchType: 退出时词库还在载入，不等了";
-            std::thread([loading = std::move(loading_)]() mutable {
-                const ArchtypeLoaded loaded = loading.get();
-                if (loaded.core) {
-                    archtype_engine_free(loaded.core);
-                }
-            }).detach();
+            // 进程正在退出：保留 future 而不起分离线程调 archtype_engine_free，避免与静态析构竞态。
+            (void)new std::future<ArchtypeLoaded>(std::move(loading_));
         }
     }
     // 会话借用引擎和翻译器：先让它们放开，再释放（ABI.md：要比会话活得久）
@@ -1896,7 +1910,7 @@ void ArchtypeEngine::fillToolPanel(fcitx::InputContext *ic, ArchtypeState *state
     list->setPageSize(static_cast<int>(kToolPageSize));
     list->setSelectionKey(fcitx::Key::keyListFromString("1 2 3 4 5 6 7 8 9"));
     for (std::size_t i = 0; i < n; ++i) {
-        list->append<ArchtypeToolWord>(this, state, i, state->candidates_[i].text);
+        list->append<ArchtypeToolWord>(this, ic, state, i, state->candidates_[i].text);
     }
     list->place(cursor / kToolPageSize, cursor);
     ic->inputPanel().setCandidateList(std::move(list));
@@ -2028,7 +2042,7 @@ void ArchtypeEngine::updateInputPanel(fcitx::InputContext *ic,
     if (state->expanded_ && !state->candidates_.empty()) {
         fillGridPanel(ic, state);
     } else if (!state->candidates_.empty()) {
-        auto candidates = std::make_unique<ArchtypeSessionList>(state);
+        auto candidates = std::make_unique<ArchtypeSessionList>(ic, state);
         candidates->setLayoutHint(horizontal_
                                       ? fcitx::CandidateLayoutHint::Horizontal
                                       : fcitx::CandidateLayoutHint::Vertical);
@@ -2040,7 +2054,7 @@ void ArchtypeEngine::updateInputPanel(fcitx::InputContext *ic,
         candidates->setCursorPositionAfterPaging(
             fcitx::CursorPositionAfterPaging::ResetToFirst);
         for (std::size_t i = 0; i < state->candidates_.size(); ++i) {
-            candidates->append<ArchtypeCandidateWord>(this, state, i,
+            candidates->append<ArchtypeCandidateWord>(this, ic, state, i,
                                                     shownCandidate(state->candidates_[i]));
         }
         // 页码和光标照会话的（展开面板里走到后面再收起时，会话翻到光标那一页）
@@ -2076,7 +2090,7 @@ void ArchtypeEngine::fillAssociation(fcitx::InputPanel &panel, ArchtypeState *st
         list->setSelectionKey(fcitx::KeyList{});
     }
     for (std::size_t i = 0; i < n; ++i) {
-        list->append<ArchtypeCandidateWord>(this, state, i, shownCandidate(state->candidates_[i]));
+        list->append<ArchtypeCandidateWord>(this, ic, state, i, shownCandidate(state->candidates_[i]));
     }
     if (cursor >= 0 && static_cast<std::size_t>(cursor) < n) {
         list->setGlobalCursorIndex(cursor);
@@ -2126,7 +2140,7 @@ void ArchtypeEngine::fillGridPanel(fcitx::InputContext *ic, ArchtypeState *state
                 }
                 line.append(after + (here ? "" : "\u3000"));
             }
-            list->append<ArchtypeGridRow>(this, state, r, std::move(line));
+            list->append<ArchtypeGridRow>(this, ic, state, r, std::move(line));
         }
     }
     // 先翻到光标所在的那一屏，下键走到第 7 行以后才看得到

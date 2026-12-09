@@ -1,6 +1,7 @@
 //! IMK 输入控制器：每个输入框一个。按键翻成核心的 `Key` 交给会话，结果写回输入框和候选框。
 
 use std::cell::{Cell, RefCell};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -47,10 +48,33 @@ struct Ivars {
     voice_panel: Cell<bool>,
     /// 最近一次轮询到的语音状态（按键取消、切走时判断要不要丢掉这次说话）
     voice_phase: Cell<i32>,
+    /// 语音错误提示停留截止时间（ms），0 表示不在停留中
+    voice_error_until_ms: Cell<u64>,
+    /// 自身 ObjC 指针（供 `Drop` 清理 `external::ACTIVE`）
+    self_ptr: Cell<*const AnyObject>,
     /// 自动配对发出的合成方向键计数（回流到 handleEvent 时直接放行，避免清掉配对栈或记进统计）
     synthetic_arrows: Cell<u32>,
     /// Shift 按住期间是否同时按了 Cmd / Ctrl / Option（如 Cmd+Shift+4），避免松开 Shift 误切中英文
     shift_cancelled: Cell<bool>,
+}
+
+impl Drop for Ivars {
+    fn drop(&mut self) {
+        let ptr = self.self_ptr.get();
+        if !ptr.is_null() {
+            super::external::clear_active_ptr(ptr);
+        }
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.clear_target();
+            panel.hide();
+        }
+        if let Some(timer) = self.voice_timer.borrow_mut().take() {
+            timer.invalidate();
+        }
+        if let Some(timer) = self.wake_timer.borrow_mut().take() {
+            timer.invalidate();
+        }
+    }
 }
 
 define_class!(
@@ -82,6 +106,8 @@ define_class!(
                 focus: RefCell::new(WindowFocus::new()),
                 voice_panel: Cell::new(false),
                 voice_phase: Cell::new(voice::VOICE_IDLE),
+                voice_error_until_ms: Cell::new(0),
+                self_ptr: Cell::new(std::ptr::null()),
                 synthetic_arrows: Cell::new(0),
                 shift_cancelled: Cell::new(false),
             });
@@ -99,233 +125,296 @@ define_class!(
         /// 系统把按键交给我们：返回 true 表示这个键不交给应用。
         #[unsafe(method(handleEvent:client:))]
         fn handle_event(&self, event: Option<&NSEvent>, client: Option<&AnyObject>) -> Bool {
-            let (Some(event), Some(client)) = (event, client) else {
-                return Bool::NO;
-            };
-            if !self.prepare(client) {
-                return Bool::NO;
-            }
-            let event_type = event.r#type();
-            if event_type == NSEventType::KeyDown {
-                if self.voice_key_down(event) {
-                    return Bool::YES;
-                }
-                // 录音/识别中按了别的键：丢掉这次说话（和 Linux 插件一致）
-                self.cancel_voice_if_listening();
-                self.handle_key_down(event, client)
-            } else if event_type == NSEventType::KeyUp {
-                if self.voice_key_up(event) {
-                    return Bool::YES;
-                }
-                Bool::NO
-            } else if event_type == NSEventType::FlagsChanged {
-                if self.voice_modifier_changed(event) {
+            catch_unwind(AssertUnwindSafe(|| {
+                let (Some(event), Some(client)) = (event, client) else {
+                    return Bool::NO;
+                };
+                if !self.prepare(client) {
                     return Bool::NO;
                 }
-                self.handle_flags_changed(event, client);
-                Bool::NO
-            } else {
-                Bool::NO
-            }
+                let event_type = event.r#type();
+                if event_type == NSEventType::KeyDown {
+                    if self.ivars().voice_error_until_ms.replace(0) != 0 {
+                        if self.ivars().voice_panel.get() {
+                            self.ivars().voice_panel.set(false);
+                            self.hide_panel();
+                        }
+                        self.stop_voice_timer();
+                    }
+                    if self.voice_key_down(event) {
+                        return Bool::YES;
+                    }
+                    // 录音/识别中按了别的键：丢掉这次说话（和 Linux 插件一致）
+                    self.cancel_voice_if_listening();
+                    self.handle_key_down(event, client)
+                } else if event_type == NSEventType::KeyUp {
+                    if self.voice_key_up(event) {
+                        return Bool::YES;
+                    }
+                    Bool::NO
+                } else if event_type == NSEventType::FlagsChanged {
+                    if self.voice_modifier_changed(event) {
+                        return Bool::NO;
+                    }
+                    self.handle_flags_changed(event, client);
+                    Bool::NO
+                } else {
+                    Bool::NO
+                }
+            }))
+            .unwrap_or(Bool::NO)
         }
 
         /// 会话定时器到期（`frame.wake_after_ms`）：推进双击 Shift / 互译等延迟状态。
         #[unsafe(method(wakeTick:))]
         fn wake_tick(&self, _timer: Option<&NSTimer>) {
-            *self.ivars().wake_timer.borrow_mut() = None;
-            let frame = {
-                let mut input = self.ivars().input.borrow_mut();
-                match input.as_mut() {
-                    Some(input) => input.tick(monotonic_ms()),
-                    None => return,
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                *self.ivars().wake_timer.borrow_mut() = None;
+                let frame = {
+                    let mut input = self.ivars().input.borrow_mut();
+                    match input.as_mut() {
+                        Some(input) => input.tick(monotonic_ms()),
+                        None => return,
+                    }
+                };
+                if let Some(client) = self.current_client() {
+                    self.apply_frame(&frame, &client);
+                } else if frame.wake_after_ms > 0 {
+                    self.schedule_wake(frame.wake_after_ms);
                 }
-            };
-            if let Some(client) = self.current_client() {
-                self.apply_frame(&frame, &client);
-            } else if frame.wake_after_ms > 0 {
-                self.schedule_wake(frame.wake_after_ms);
-            }
+            }));
         }
 
         /// 语音状态轮询：定时器每 50 毫秒调一次（录音中看音量、松开后等识别结果）。
         #[unsafe(method(pollVoice:))]
         fn poll_voice(&self, _timer: Option<&NSTimer>) {
-            if app::terminate_requested() {
-                app::shutdown();
-                std::process::exit(0);
-            }
-            let state = {
-                let voice = self.ivars().voice.borrow();
-                match voice.as_ref() {
-                    Some(voice) => voice.poll(),
-                    None => return,
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                if app::terminate_requested() {
+                    app::shutdown();
+                    std::process::exit(0);
                 }
-            };
-            self.ivars().voice_phase.set(state);
-            if state == voice::VOICE_LISTENING {
-                let (level, text) = self
-                    .ivars()
-                    .voice
-                    .borrow()
-                    .as_ref()
-                    .map(|voice| (voice.level(), voice.text()))
-                    .unwrap_or((0, String::new()));
-                let wave = archtype_shell::keys::voice_wave(&[level]);
-                self.show_voice_hint(&voice_hint("正在听…", &wave, &text));
-            } else if state == voice::VOICE_RECOGNIZING {
-                let text = self
-                    .ivars()
-                    .voice
-                    .borrow()
-                    .as_ref()
-                    .map(|voice| voice.text())
-                    .unwrap_or_default();
-                self.show_voice_hint(&voice_hint("识别中…", "", &text));
-            } else if state == voice::VOICE_IDLE {
-                if self.ivars().voice_panel.get() {
+                let err_until = self.ivars().voice_error_until_ms.get();
+                if err_until != 0 {
+                    if monotonic_ms() >= err_until {
+                        self.ivars().voice_error_until_ms.set(0);
+                        self.ivars().voice_panel.set(false);
+                        self.hide_panel();
+                        self.stop_voice_timer();
+                    }
+                    return;
+                }
+                let state = {
+                    let voice = self.ivars().voice.borrow();
+                    match voice.as_ref() {
+                        Some(voice) => voice.poll(),
+                        None => return,
+                    }
+                };
+                self.ivars().voice_phase.set(state);
+                if state == voice::VOICE_LISTENING {
+                    let (level, text) = self
+                        .ivars()
+                        .voice
+                        .borrow()
+                        .as_ref()
+                        .map(|voice| (voice.level(), voice.text()))
+                        .unwrap_or((0, String::new()));
+                    let wave = archtype_shell::keys::voice_wave(&[level]);
+                    self.show_voice_hint(&voice_hint("正在听…", &wave, &text));
+                } else if state == voice::VOICE_RECOGNIZING {
+                    let text = self
+                        .ivars()
+                        .voice
+                        .borrow()
+                        .as_ref()
+                        .map(|voice| voice.text())
+                        .unwrap_or_default();
+                    self.show_voice_hint(&voice_hint("识别中…", "", &text));
+                } else if state == voice::VOICE_IDLE {
+                    if self.ivars().voice_panel.get() {
+                        self.ivars().voice_panel.set(false);
+                        self.hide_panel();
+                    }
+                    self.stop_voice_timer();
+                }
+                if state == voice::VOICE_RESULT {
+                    let text = self
+                        .ivars()
+                        .voice
+                        .borrow()
+                        .as_ref()
+                        .map(|voice| voice.text())
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        if let Some(client) = self.current_client() {
+                            insert_text(&client, &text);
+                            app::start().stats().record_commit(
+                                &text,
+                                "voice",
+                                "",
+                                0,
+                                secure_input(),
+                            );
+                            app::start().stats().flush();
+                        }
+                        if app::start().config().voice_copy {
+                            copy_to_pasteboard(&text);
+                        }
+                    }
+                    if let Some(voice) = self.ivars().voice.borrow().as_ref() {
+                        voice.cancel();
+                    }
                     self.ivars().voice_panel.set(false);
                     self.hide_panel();
-                }
-                self.stop_voice_timer();
-            }
-            if state == voice::VOICE_RESULT {
-                let text = self
-                    .ivars()
-                    .voice
-                    .borrow()
-                    .as_ref()
-                    .map(|voice| voice.text())
-                    .unwrap_or_default();
-                if !text.is_empty() {
-                    if let Some(client) = self.current_client() {
-                        insert_text(&client, &text);
-                        app::start().stats().flush();
+                    self.stop_voice_timer();
+                } else if state == voice::VOICE_ERROR {
+                    let msg = self
+                        .ivars()
+                        .voice
+                        .borrow()
+                        .as_ref()
+                        .map(|voice| voice.text())
+                        .unwrap_or_default();
+                    if let Some(voice) = self.ivars().voice.borrow().as_ref() {
+                        voice.cancel();
                     }
-                    if app::start().config().voice_copy {
-                        copy_to_pasteboard(&text);
-                    }
+                    let hint = if msg.trim().is_empty() {
+                        "语音识别失败".to_string()
+                    } else {
+                        msg
+                    };
+                    self.show_voice_hint(&hint);
+                    self.ivars()
+                        .voice_error_until_ms
+                        .set(monotonic_ms().saturating_add(2500));
                 }
-                if let Some(voice) = self.ivars().voice.borrow().as_ref() {
-                    voice.cancel();
-                }
-                self.ivars().voice_panel.set(false);
-                self.hide_panel();
-                self.stop_voice_timer();
-            } else if state == voice::VOICE_ERROR {
-                if let Some(voice) = self.ivars().voice.borrow().as_ref() {
-                    voice.cancel();
-                }
-                self.ivars().voice_panel.set(false);
-                self.hide_panel();
-                self.stop_voice_timer();
-            }
+            }));
         }
 
         #[unsafe(method(activateServer:))]
         fn activate(&self, client: Option<&AnyObject>) {
-            *self.ivars().last_marked.borrow_mut() = (String::new(), 0);
-            super::external::set_active(self.as_any());
-            if let Some(client) = client {
-                if self.prepare(client) {
-                    self.apply_modes_on_activate(client);
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                *self.ivars().last_marked.borrow_mut() = (String::new(), 0);
+                self.ivars().self_ptr.set(self.as_any() as *const AnyObject);
+                super::external::set_active(self.as_any());
+                if let Some(client) = client {
+                    if self.prepare(client) {
+                        self.apply_modes_on_activate(client);
+                    }
                 }
-            }
-            self.sample_clipboard();
+                self.sample_clipboard();
+            }));
         }
 
         #[unsafe(method(deactivateServer:))]
         fn deactivate(&self, client: Option<&AnyObject>) {
-            super::external::clear_active(self.as_any());
-            self.cancel_wake();
-            self.cancel_voice_if_listening();
-            self.stop_voice_timer();
-            self.flush(client);
-            self.hide_panel();
-            app::start().stats().flush();
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                super::external::clear_active(self.as_any());
+                if let Some(panel) = self.ivars().panel.borrow().as_ref() {
+                    panel.clear_target();
+                }
+                self.cancel_wake();
+                self.cancel_voice_if_listening();
+                self.ivars().voice_error_until_ms.set(0);
+                self.stop_voice_timer();
+                self.flush(client);
+                self.hide_panel();
+                let shared = app::start();
+                if let Some(engine) = shared.engine() {
+                    engine.save_learning_if_dirty(&shared.layout);
+                }
+                shared.stats().flush();
+            }));
         }
 
         #[unsafe(method(commitComposition:))]
         fn commit_composition(&self, client: Option<&AnyObject>) {
-            self.flush(client);
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                self.flush(client);
+            }));
         }
 
         #[unsafe(method(hidePalettes))]
         fn hide_palettes(&self) {
-            self.hide_panel();
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                self.hide_panel();
+            }));
         }
 
         #[unsafe(method_id(menu))]
         fn menu(&self) -> Option<Retained<NSMenu>> {
-            (|| -> Option<Retained<NSMenu>> {
-            let mtm = MainThreadMarker::new()?;
-            let menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("ArchType"));
-            let version = unsafe {
-                NSMenuItem::initWithTitle_action_keyEquivalent(
-                    mtm.alloc(),
-                    &NSString::from_str(&format!("ArchType {}", app::version())),
-                    None,
-                    &NSString::from_str(""),
-                )
-            };
-            version.setEnabled(false);
-            menu.addItem(&version);
-            menu.addItem(&NSMenuItem::separatorItem(mtm));
-            let settings = unsafe {
-                NSMenuItem::initWithTitle_action_keyEquivalent(
-                    mtm.alloc(),
-                    &NSString::from_str("设置…"),
-                    Some(sel!(openSettings:)),
-                    &NSString::from_str(","),
-                )
-            };
-            unsafe { settings.setTarget(Some(self.as_any())) };
-            menu.addItem(&settings);
-            let check = unsafe {
-                NSMenuItem::initWithTitle_action_keyEquivalent(
-                    mtm.alloc(),
-                    &NSString::from_str("检查更新…"),
-                    Some(sel!(checkUpdate:)),
-                    &NSString::from_str(""),
-                )
-            };
-            unsafe { check.setTarget(Some(self.as_any())) };
-            menu.addItem(&check);
-            for (title, action) in [
-                ("自定义词…", sel!(openCustomWords:)),
-                ("设置互译 API Key…", sel!(editTranslateKey:)),
-                ("打开数据目录", sel!(openDataFolder:)),
-            ] {
-                let item = unsafe {
+            catch_unwind(AssertUnwindSafe(|| {
+                let mtm = MainThreadMarker::new()?;
+                let menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("ArchType"));
+                let version = unsafe {
                     NSMenuItem::initWithTitle_action_keyEquivalent(
                         mtm.alloc(),
-                        &NSString::from_str(title),
-                        Some(action),
+                        &NSString::from_str(&format!("ArchType {}", app::version())),
+                        None,
                         &NSString::from_str(""),
                     )
                 };
-                unsafe { item.setTarget(Some(self.as_any())) };
-                menu.addItem(&item);
-            }
-            let about = unsafe {
-                NSMenuItem::initWithTitle_action_keyEquivalent(
-                    mtm.alloc(),
-                    &NSString::from_str("关于 ArchType"),
-                    Some(sel!(showAbout:)),
-                    &NSString::from_str(""),
-                )
-            };
-            unsafe { about.setTarget(Some(self.as_any())) };
-            menu.addItem(&about);
-            Some(menu)
-            })()
+                version.setEnabled(false);
+                menu.addItem(&version);
+                menu.addItem(&NSMenuItem::separatorItem(mtm));
+                let settings = unsafe {
+                    NSMenuItem::initWithTitle_action_keyEquivalent(
+                        mtm.alloc(),
+                        &NSString::from_str("设置…"),
+                        Some(sel!(openSettings:)),
+                        &NSString::from_str(","),
+                    )
+                };
+                unsafe { settings.setTarget(Some(self.as_any())) };
+                menu.addItem(&settings);
+                let check = unsafe {
+                    NSMenuItem::initWithTitle_action_keyEquivalent(
+                        mtm.alloc(),
+                        &NSString::from_str("检查更新…"),
+                        Some(sel!(checkUpdate:)),
+                        &NSString::from_str(""),
+                    )
+                };
+                unsafe { check.setTarget(Some(self.as_any())) };
+                menu.addItem(&check);
+                for (title, action) in [
+                    ("自定义词…", sel!(openCustomWords:)),
+                    ("设置互译 API Key…", sel!(editTranslateKey:)),
+                    ("打开数据目录", sel!(openDataFolder:)),
+                ] {
+                    let item = unsafe {
+                        NSMenuItem::initWithTitle_action_keyEquivalent(
+                            mtm.alloc(),
+                            &NSString::from_str(title),
+                            Some(action),
+                            &NSString::from_str(""),
+                        )
+                    };
+                    unsafe { item.setTarget(Some(self.as_any())) };
+                    menu.addItem(&item);
+                }
+                let about = unsafe {
+                    NSMenuItem::initWithTitle_action_keyEquivalent(
+                        mtm.alloc(),
+                        &NSString::from_str("关于 ArchType"),
+                        Some(sel!(showAbout:)),
+                        &NSString::from_str(""),
+                    )
+                };
+                unsafe { about.setTarget(Some(self.as_any())) };
+                menu.addItem(&about);
+                Some(menu)
+            }))
+            .unwrap_or(None)
         }
 
         /// `ArchType --mode`：切最近用过的输入框，返回切完的模式（zh/en/translate）。
         #[unsafe(method_id(externalMode:))]
         fn external_mode(&self, request: Option<&NSString>) -> Option<Retained<NSString>> {
-            (|| -> Option<Retained<NSString>> {
+            catch_unwind(AssertUnwindSafe(|| {
                 let request = request.map(|value| value.to_string())?;
-                let mode_name = {
+                // 先释放 RefCell<Option<Input>> 借用再调用 apply_frame，避免 update_panel 二次借用 panic。
+                let (frame, name) = {
                     let mut input = self.ivars().input.borrow_mut();
                     let input = input.as_mut()?;
                     let target = match request.as_str() {
@@ -338,182 +427,200 @@ define_class!(
                         }),
                         _ => None,
                     };
-                    if let Some(target) = target {
-                        let frame = input.set_mode(target);
-                        if let Some(client) = self.current_client() {
-                            self.apply_frame(&frame, &client);
-                        }
-                    }
-                    mode_name(input.mode())
+                    let frame = target.map(|target| input.set_mode(target));
+                    (frame, mode_name(input.mode()))
                 };
-                Some(NSString::from_str(mode_name))
-            })()
+                if let Some(frame) = frame {
+                    if let Some(client) = self.current_client() {
+                        self.apply_frame(&frame, &client);
+                    }
+                }
+                Some(NSString::from_str(name))
+            }))
+            .unwrap_or(None)
         }
 
         #[unsafe(method(openSettings:))]
         fn open_settings(&self, _sender: Option<&AnyObject>) {
-            open_settings_app(None);
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                open_settings_app(None);
+            }));
         }
 
         /// 菜单「检查更新…」：优先打开设置窗口的「更新」页（不阻塞输入法主线程）；
         /// 没有打包设置 app 时回退到后台线程检查与安装。
         #[unsafe(method(checkUpdate:))]
         fn check_update(&self, _sender: Option<&AnyObject>) {
-            if app::resource_dir().join("ArchType 设置.app").exists() {
-                open_settings_app(Some("update"));
-                return;
-            }
-            let current = app::version();
-            let beta = app::start().config().beta_updates;
-            let Some(latest) = archtype_shell::update::latest_version_for(beta) else {
-                show_message("检查更新", "连不上发布页，过一会儿再试。");
-                return;
-            };
-            if !archtype_shell::update::is_newer(&latest, &current) {
-                show_message("检查更新", &format!("已经是最新版（{current}）。"));
-                return;
-            }
-            let Some(mtm) = MainThreadMarker::new() else {
-                return;
-            };
-            let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str(&format!("ArchType {latest} 可以更新")));
-            alert.setInformativeText(&NSString::from_str(
-                "下载并安装新版（只装给当前用户，不需要管理员密码）。",
-            ));
-            alert.addButtonWithTitle(&NSString::from_str("下载并安装"));
-            alert.addButtonWithTitle(&NSString::from_str("取消"));
-            if alert.runModal() != NSAlertFirstButtonReturn {
-                return;
-            }
-            let layout = app::start().layout.clone();
-            let base = format!(
-                "https://github.com/Goway-Hui/ArchType/releases/download/v{latest}"
-            );
-            std::thread::spawn(move || {
-                if let Err(error) = super::update::install(&latest, &base, &layout) {
-                    eprintln!("ArchType: 更新安装失败：{error}");
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                if app::resource_dir().join("ArchType 设置.app").exists() {
+                    open_settings_app(Some("update"));
+                    return;
                 }
-            });
+                let current = app::version();
+                let beta = app::start().config().beta_updates;
+                let Some(latest) = archtype_shell::update::latest_version_for(beta) else {
+                    show_message("检查更新", "连不上发布页，过一会儿再试。");
+                    return;
+                };
+                if !archtype_shell::update::is_newer(&latest, &current) {
+                    show_message("检查更新", &format!("已经是最新版（{current}）。"));
+                    return;
+                }
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return;
+                };
+                let alert = NSAlert::new(mtm);
+                alert.setMessageText(&NSString::from_str(&format!("ArchType {latest} 可以更新")));
+                alert.setInformativeText(&NSString::from_str(
+                    "下载并安装新版（只装给当前用户，不需要管理员密码）。",
+                ));
+                alert.addButtonWithTitle(&NSString::from_str("下载并安装"));
+                alert.addButtonWithTitle(&NSString::from_str("取消"));
+                if alert.runModal() != NSAlertFirstButtonReturn {
+                    return;
+                }
+                let layout = app::start().layout.clone();
+                let base = format!(
+                    "https://github.com/Goway-Hui/ArchType/releases/download/v{latest}"
+                );
+                std::thread::spawn(move || {
+                    if let Err(error) = super::update::install(&latest, &base, &layout) {
+                        eprintln!("ArchType: 更新安装失败：{error}");
+                    }
+                });
+            }));
         }
 
         /// 菜单「自定义词…」：打开设置窗口的「自定义词」页（没有 custom.tsv 时由界面建）。
         #[unsafe(method(openCustomWords:))]
         fn open_custom_words(&self, _sender: Option<&AnyObject>) {
-            open_settings_app(Some("words"));
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                open_settings_app(Some("words"));
+            }));
         }
 
         /// 菜单「打开数据目录」。
         #[unsafe(method(openDataFolder:))]
         fn open_data_folder(&self, _sender: Option<&AnyObject>) {
-            let layout = &app::start().layout;
-            let _ = std::fs::create_dir_all(&layout.support_dir);
-            let _ = std::process::Command::new("/usr/bin/open")
-                .arg(&layout.support_dir)
-                .status();
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let layout = &app::start().layout;
+                let _ = std::fs::create_dir_all(&layout.support_dir);
+                let _ = std::process::Command::new("/usr/bin/open")
+                    .arg(&layout.support_dir)
+                    .status();
+            }));
         }
 
         /// 菜单「设置互译 API Key…」：一个输入框，写 translate.key（0600；空串删掉）。
         #[unsafe(method(editTranslateKey:))]
         fn edit_translate_key(&self, _sender: Option<&AnyObject>) {
-            let Some(mtm) = MainThreadMarker::new() else {
-                return;
-            };
-            let layout = &app::start().layout;
-            let key_path = layout.support_dir.join("translate.key");
-            let current = std::fs::read_to_string(&key_path).unwrap_or_default();
-            let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str("互译 API Key"));
-            alert.setInformativeText(&NSString::from_str(
-                "只保存在这台电脑上（translate.key，只有你能读）。留空表示不用 Key（本地模型、哔哩哔哩）。",
-            ));
-            let field = NSTextField::initWithFrame(
-                mtm.alloc(),
-                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(360.0, 24.0)),
-            );
-            field.setStringValue(&NSString::from_str(current.trim()));
-            alert.setAccessoryView(Some(&field));
-            alert.addButtonWithTitle(&NSString::from_str("保存"));
-            alert.addButtonWithTitle(&NSString::from_str("取消"));
-            if alert.runModal() != NSAlertFirstButtonReturn {
-                return;
-            }
-            let value = field.stringValue().to_string();
-            let _ = std::fs::create_dir_all(&layout.support_dir);
-            if value.trim().is_empty() {
-                let _ = std::fs::remove_file(&key_path);
-            } else if std::fs::write(&key_path, format!("{}
-", value.trim())).is_ok() {
-                use std::os::unix::fs::PermissionsExt;
-                let _ =
-                    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
-            }
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return;
+                };
+                let layout = &app::start().layout;
+                let key_path = layout.support_dir.join("translate.key");
+                let current = std::fs::read_to_string(&key_path).unwrap_or_default();
+                let alert = NSAlert::new(mtm);
+                alert.setMessageText(&NSString::from_str("互译 API Key"));
+                alert.setInformativeText(&NSString::from_str(
+                    "只保存在这台电脑上（translate.key，只有你能读）。留空表示不用 Key（本地模型、哔哩哔哩）。",
+                ));
+                let field = NSTextField::initWithFrame(
+                    mtm.alloc(),
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(360.0, 24.0)),
+                );
+                field.setStringValue(&NSString::from_str(current.trim()));
+                alert.setAccessoryView(Some(&field));
+                alert.addButtonWithTitle(&NSString::from_str("保存"));
+                alert.addButtonWithTitle(&NSString::from_str("取消"));
+                if alert.runModal() != NSAlertFirstButtonReturn {
+                    return;
+                }
+                let value = field.stringValue().to_string();
+                let _ = std::fs::create_dir_all(&layout.support_dir);
+                if value.trim().is_empty() {
+                    let _ = std::fs::remove_file(&key_path);
+                } else if std::fs::write(&key_path, format!("{}\n", value.trim())).is_ok() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(
+                        &key_path,
+                        std::fs::Permissions::from_mode(0o600),
+                    );
+                }
+            }));
         }
 
         /// 面板上点了一个候选（第几个，按显示的顺序）。
         #[unsafe(method(candidateClicked:))]
         fn candidate_clicked(&self, index: usize) {
-            let sensitive = secure_input();
-            let frame = {
-                let mut input = self.ivars().input.borrow_mut();
-                let Some(input) = input.as_mut() else {
-                    return;
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let sensitive = secure_input();
+                let frame = {
+                    let mut input = self.ivars().input.borrow_mut();
+                    let Some(input) = input.as_mut() else {
+                        return;
+                    };
+                    let frame = input.select(index);
+                    if let Some(emoji) = input.last_choice_emoji() {
+                        archtype_core::recent_emoji::remember(&emoji);
+                    }
+                    if let Some(text) = &frame.commit {
+                        app::start().stats().record_commit(
+                            text,
+                            input.commit_source(),
+                            &input.commit_scheme(),
+                            input.last_choice_index(),
+                            sensitive,
+                        );
+                    }
+                    frame
                 };
-                let frame = input.select(index);
-                if let Some(emoji) = input.last_choice_emoji() {
-                    archtype_core::recent_emoji::remember(&emoji);
+                if let Some(client) = self.current_client() {
+                    self.apply_frame(&frame, &client);
                 }
-                if let Some(text) = &frame.commit {
-                    app::start().stats().record_commit(
-                        text,
-                        input.commit_source(),
-                        &input.commit_scheme(),
-                        input.last_choice_index(),
-                        sensitive,
-                    );
+                let active_ui = self
+                    .ivars()
+                    .input
+                    .borrow()
+                    .as_ref()
+                    .map(|input| input.has_active_ui())
+                    .unwrap_or(false);
+                if !active_ui {
+                    self.ivars().voice_panel.set(false);
+                    self.hide_panel();
                 }
-                frame
-            };
-            if let Some(client) = self.current_client() {
-                self.apply_frame(&frame, &client);
-            }
-            let active_ui = self
-                .ivars()
-                .input
-                .borrow()
-                .as_ref()
-                .map(|input| input.has_active_ui())
-                .unwrap_or(false);
-            if !active_ui {
-                self.ivars().voice_panel.set(false);
-                self.hide_panel();
-            }
+            }));
         }
 
         /// 面板上点了翻页箭头（`delta < 0` 上一页，`delta > 0` 下一页）。
         #[unsafe(method(candidatePage:))]
         fn candidate_page(&self, delta: isize) {
-            let sym = if delta < 0 {
-                keysym::PAGE_UP
-            } else {
-                keysym::PAGE_DOWN
-            };
-            let key = make_key(sym, 0, false, None, None, 0, 0, false, monotonic_ms());
-            let frame = {
-                let mut input = self.ivars().input.borrow_mut();
-                match input.as_mut() {
-                    Some(input) => input.key(&key),
-                    None => return,
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let sym = if delta < 0 {
+                    keysym::PAGE_UP
+                } else {
+                    keysym::PAGE_DOWN
+                };
+                let key = make_key(sym, 0, false, None, None, 0, 0, false, monotonic_ms());
+                let frame = {
+                    let mut input = self.ivars().input.borrow_mut();
+                    match input.as_mut() {
+                        Some(input) => input.key(&key),
+                        None => return,
+                    }
+                };
+                if let Some(client) = self.current_client() {
+                    self.apply_frame(&frame, &client);
                 }
-            };
-            if let Some(client) = self.current_client() {
-                self.apply_frame(&frame, &client);
-            }
+            }));
         }
 
         #[unsafe(method(showAbout:))]
         fn show_about(&self, _sender: Option<&AnyObject>) {
-            show_about_panel();
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                show_about_panel();
+            }));
         }
     }
 );
@@ -1215,8 +1322,21 @@ fn chars_around_caret(client: &AnyObject) -> (Option<char>, Option<char>, bool) 
     if sel.location == NSNotFound as usize {
         return (None, None, false);
     }
+    let responds_len: bool = unsafe { msg_send![client, respondsToSelector: sel!(length)] };
+    let doc_len: Option<usize> = if responds_len {
+        Some(unsafe { msg_send![client, length] })
+    } else {
+        None
+    };
     let read_char = |loc: usize, take_last: bool| -> Option<char> {
-        let len = if take_last { 2usize.min(loc) } else { 2usize };
+        let len = if take_last {
+            2usize.min(loc)
+        } else {
+            match doc_len {
+                Some(total) => 2usize.min(total.saturating_sub(loc)),
+                None => 2usize,
+            }
+        };
         let start = if take_last { loc - len } else { loc };
         if len == 0 {
             return None;
@@ -1310,16 +1430,21 @@ fn move_caret(delta: i32) {
 /// 成对退格时删除光标右侧的配对标点（优先用 IMK `replacementRange`，不可用时发 Forward Delete）。
 fn delete_forward(client: &AnyObject) {
     const VK_FORWARD_DELETE: u16 = 0x75;
-    let sel: NSRange = unsafe { msg_send![client, selectedRange] };
-    if sel.location != NSNotFound as usize {
-        let empty = NSString::from_str("");
-        let range = NSRange::new(sel.location, 1);
-        unsafe {
-            let _: () = msg_send![client, insertText: &*empty, replacementRange: range];
+    let responds_sel: bool = unsafe { msg_send![client, respondsToSelector: sel!(selectedRange)] };
+    if responds_sel {
+        let sel: NSRange = unsafe { msg_send![client, selectedRange] };
+        if sel.location != NSNotFound as usize {
+            let (_, next_char, _) = chars_around_caret(client);
+            let del_len = next_char.map_or(1, char::len_utf16);
+            let empty = NSString::from_str("");
+            let range = NSRange::new(sel.location, del_len);
+            unsafe {
+                let _: () = msg_send![client, insertText: &*empty, replacementRange: range];
+            }
+            return;
         }
-    } else {
-        post_virtual_key(VK_FORWARD_DELETE);
     }
+    post_virtual_key(VK_FORWARD_DELETE);
 }
 
 /// 光标（插入点）的屏幕矩形，候选框画在它下面。

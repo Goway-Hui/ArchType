@@ -54,7 +54,7 @@ checksum=$(sha256sum "$work/archtype-src.tar")
 pkgname=archtype
 pkgrel=1
 pkgdesc='WeChat-style pinyin input method for fcitx5, with bundled dictionaries and language model'
-arch=('x86_64')
+arch=('x86_64' 'aarch64')
 url='https://github.com/Goway-Hui/ArchType'
 license=('MIT' 'Apache-2.0' 'GPL-3.0-only' 'CC-BY-SA-4.0' 'Unicode-3.0' 'LGPL-3.0-only')
 # 设置界面（GTK 4）和 GTK / Qt 程序里打字要的 fcitx5-gtk、fcitx5-qt 都是硬依赖
@@ -162,6 +162,9 @@ cd "$work"
 # 使用 zstd -19 多线程压缩（makepkg 默认 -3，体积多出约 10 MB；-19 解压速度与内存开销基本不变）
 cat > "$work/makepkg.conf" <<'MKCONF'
 source /etc/makepkg.conf
+for _f in /etc/makepkg.conf.d/*.conf; do [[ -r "$_f" ]] && source "$_f"; done
+[[ -r "${XDG_CONFIG_HOME:-$HOME/.config}/pacman/makepkg.conf" ]] && source "${XDG_CONFIG_HOME:-$HOME/.config}/pacman/makepkg.conf"
+[[ -r "$HOME/.makepkg.conf" ]] && source "$HOME/.makepkg.conf"
 COMPRESSZST=(zstd -c -T0 -19 -)
 MKCONF
 # 不安装依赖、不提权。CI 先装好依赖，再用普通用户执行这里。

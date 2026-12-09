@@ -131,14 +131,14 @@ pub(crate) fn foreground_window_key() -> Option<String> {
 }
 
 /// 把文字写入系统剪贴板（UTF-16 `CF_UNICODETEXT`，`VoiceCopy` 语音自动复制用）。
-pub(crate) fn copy_text_to_clipboard(text: &str) -> bool {
+pub(crate) fn copy_text_to_clipboard(owner: HWND, text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = wide.len() * std::mem::size_of::<u16>();
     unsafe {
-        if OpenClipboard(HWND::default()).is_err() {
+        if OpenClipboard(owner).is_err() {
             return false;
         }
         let _ = EmptyClipboard();
@@ -169,7 +169,6 @@ pub(crate) fn sample_clipboard_if_changed(last_seq: &Cell<u32>) {
     if seq == 0 || seq == last_seq.get() {
         return;
     }
-    last_seq.set(seq);
 
     // 密码管理器（KeePass / 1Password / Bitwarden / Windows 剪贴板保护）设置的敏感格式：
     // - ExcludeClipboardContentFromMonitorProcessing / Clipboard Viewer Ignore：存在即跳过
@@ -187,16 +186,20 @@ pub(crate) fn sample_clipboard_if_changed(last_seq: &Cell<u32>) {
         .get_or_init(|| unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) });
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
+            last_seq.set(seq);
             return;
         }
         for &fmt in exclude {
             if fmt != 0 && IsClipboardFormatAvailable(fmt).is_ok() {
+                last_seq.set(seq);
                 return;
             }
         }
         if OpenClipboard(HWND::default()).is_err() {
             return;
         }
+        // OpenClipboard 成功后才记录序号，避免被其他进程短暂占锁时永久漏采这一次复制。
+        last_seq.set(seq);
         if can_include_fmt != 0 && IsClipboardFormatAvailable(can_include_fmt).is_ok() {
             let disallowed = GetClipboardData(can_include_fmt)
                 .ok()

@@ -1292,6 +1292,8 @@ fn map_json(map: &BTreeMap<String, u64>) -> Value {
 
 /// 原子写，文件只给自己读写（0600）：同目录临时文件写完、刷到盘上再 rename。
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STATS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let Some(parent) = path.parent() else {
         return Err("统计文件没有目录".to_string());
     };
@@ -1300,7 +1302,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("stats.json");
-    let temporary = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let seq = STATS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temporary = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let result = (|| -> std::io::Result<()> {
         let mut file = {
             #[cfg(unix)]

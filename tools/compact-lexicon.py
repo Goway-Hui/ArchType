@@ -59,6 +59,8 @@ def read_entries(lines):
                     compact, default_freq = parsed
                 else:
                     headers.append(line + "\n")
+            elif line.startswith(HEADER_PREFIX):
+                raise ValueError(f"第 {lineno} 行不能在正文中间声明 {HEADER_PREFIX}")
             continue
         in_body = True
         cols = line.split("\t")
@@ -82,7 +84,7 @@ def read_entries(lines):
                         py = " ".join(default_py[ch] for ch in word)
                     except KeyError as e:
                         raise ValueError(f"第 {lineno} 行字符 {e.args[0]!r} 没有默认拼音") from None
-                elif "." in py:
+                elif "." in py.split(" "):
                     syls = py.split(" ")
                     if len(syls) != len(word):
                         raise ValueError(f"第 {lineno} 行拼音段数与字数不一致: {line!r}")
@@ -122,11 +124,11 @@ def compact_rows(headers, rows):
 
     multis.sort(key=lambda r: (r[1], -float(r[2]), r[0]))
 
-    # 自动挑选最常见频次作为 default-freq（至少占总条数 10% 才启用）
+    # 自动挑选最常见频次作为 default-freq（至少占总条数 10% 且 > 0 才启用）
     default_freq = None
     if rows:
         top_fr, top_cnt = Counter(r[2] for r in rows).most_common(1)[0]
-        if top_cnt * 10 >= len(rows):
+        if top_cnt * 10 >= len(rows) and float(top_fr) > 0.0:
             default_freq = top_fr
 
     out = list(headers)

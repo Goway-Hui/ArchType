@@ -26,7 +26,7 @@ jobs:
     name: 组装官网静态文件
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 组装 _site 目录
         run: |
           rm -rf _site
@@ -37,7 +37,7 @@ jobs:
           test -f _site/index.html
           test -f _site/assets/images/candidates.png
       - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
 
@@ -51,4 +51,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

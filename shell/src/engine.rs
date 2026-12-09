@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use archtype_core::lm::{load_lm, BigramLm, LanguageModel};
@@ -16,6 +16,8 @@ struct EngineState {
     engine: Engine,
     user_dict_unread: AtomicBool,
     history_unread: AtomicBool,
+    /// 串行化快照生成、损坏文件备份与提交给后台保存线程，防止多线程竞态导致旧快照覆盖新快照。
+    save_lock: Mutex<()>,
 }
 
 /// 进程里共用的一份引擎：外壳在启动时（后台线程）载入，之后所有输入框共用。
@@ -39,6 +41,7 @@ impl EngineStore {
                 engine,
                 user_dict_unread: AtomicBool::new(user_dict_unread),
                 history_unread: AtomicBool::new(history_unread),
+                save_lock: Mutex::new(()),
             })),
         }
     }
@@ -48,8 +51,13 @@ impl EngineStore {
     }
 
     /// 安全保存用户词库与输入习惯：若启动时原文件存在但读取失败，先备份为 `.bad-<时间戳>`
-    /// 再写入，避免静默覆盖丢失用户积累的自学词与习惯。
+    /// 再写入，避免静默覆盖丢失用户积累的自学词与习惯；整个过程加锁串行化。
     pub fn save_learning(&self, layout: &Layout) {
+        let _guard = self
+            .state
+            .save_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let user_path = layout.user_dict_path();
         if self.state.user_dict_unread.load(Ordering::Acquire) {
             if backup_corrupt_file(&user_path) {
@@ -70,6 +78,13 @@ impl EngineStore {
             }
         }
         let _ = self.state.engine.save_history_async(history_path);
+    }
+
+    /// 仅在本进程确实产生过新的学习/忘词改动时才落盘，避免 Windows 多进程宿主失焦时互相用旧快照覆盖磁盘。
+    pub fn save_learning_if_dirty(&self, layout: &Layout) {
+        if self.state.engine.take_learning_dirty() {
+            self.save_learning(layout);
+        }
     }
 }
 
@@ -235,8 +250,22 @@ pub fn load_engine_checked(layout: &Layout, config: &Config) -> Result<LoadedEng
     let lexicon_path = layout
         .lexicon_path(config)
         .ok_or_else(|| "安装包里没有 lexicon.tsv".to_string())?;
-    let lexicon = MemoryLexicon::from_tsv_path_cached(&lexicon_path)
-        .map_err(|e| format!("载入词库失败 {}：{e:#}", lexicon_path.display()))?;
+    let lexicon = match MemoryLexicon::from_tsv_path_cached(&lexicon_path) {
+        Ok(lex) => lex,
+        Err(e) if !config.lexicon.trim().is_empty() => {
+            // 自定义词库（或外部下载的词库包）格式不兼容/损坏时，自动回退到安装包自带词库，避免无法打字
+            eprintln!(
+                "ArchType: 载入词库失败 {}：{e:#}，回退到内置默认词库",
+                lexicon_path.display()
+            );
+            let fallback = layout
+                .lexicon_path(&Config::default())
+                .ok_or_else(|| format!("载入词库失败 {}：{e:#}", lexicon_path.display()))?;
+            MemoryLexicon::from_tsv_path_cached(&fallback)
+                .map_err(|fe| format!("载入默认词库失败 {}：{fe:#}", fallback.display()))?
+        }
+        Err(e) => return Err(format!("载入词库失败 {}：{e:#}", lexicon_path.display())),
+    };
     let lexicon: Arc<dyn Lexicon> = Arc::new(lexicon);
 
     let lm: Arc<dyn LanguageModel> = match layout.resource("words.lm") {
@@ -312,6 +341,18 @@ pub fn load_engine_checked(layout: &Layout, config: &Config) -> Result<LoadedEng
         }
     };
     let _ = engine.load_custom_words(layout.custom_words_path());
+    // 按配置在后台加载线程预载简繁表和五笔码表，避免首次按键在宿主 UI 线程同步读盘
+    if config.traditional {
+        if let Some(s2t) = layout.resource("s2t.tsv") {
+            let _ = engine.load_conversion(&s2t);
+        }
+    }
+    if config.wubi() {
+        if let Some(wubi) = layout.resource("wubi86.tsv") {
+            let _ = engine.load_wubi(&wubi);
+        }
+    }
+    engine.clear_learning_dirty();
     Ok(LoadedEngine {
         engine,
         user_dict_unread,
@@ -354,7 +395,7 @@ pub fn apply_engine_settings(engine: &Engine, config: &Config, layout: &Layout) 
     }
     engine.set_traditional(config.traditional && conversion_loaded);
 
-    if config.wubi() {
+    if config.wubi() && engine.wubi().is_none() {
         match layout.resource("wubi86.tsv") {
             Some(path) => {
                 if let Err(e) = engine.load_wubi(&path) {

@@ -9,6 +9,14 @@ use std::sync::{LazyLock, Mutex};
 
 /// 用系统默认程序打开文件或链接（macOS 是 `open`，Linux 是 `xdg-open`）。
 fn open_with_system(target: &str) -> bool {
+    if target.is_empty()
+        || target.starts_with('-')
+        || target.contains('\0')
+        || target.contains('\n')
+        || target.contains('\r')
+    {
+        return false;
+    }
     #[cfg(windows)]
     {
         let file = windows::core::HSTRING::from(target);
@@ -163,6 +171,13 @@ pub fn on_windows() -> bool {
 
 fn read(path: &str) -> String {
     fs::read_to_string(path).unwrap_or_default()
+}
+
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn unique_tmp(path: &str) -> String {
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{path}.{}.{seq}.tmp", std::process::id())
 }
 
 fn atomic_write(path: &str, text: &str) -> bool {
@@ -433,11 +448,21 @@ impl Drop for TempFile {
 /// Key 通过 `-H @文件` 传入：直接写命令行的话，同机其他用户能从 `ps` / `/proc/<pid>/cmdline` 读到。
 fn curl(url: &str, key: &str, body: Option<&str>, timeout: u32) -> Result<String, String> {
     use std::io::Write;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("地址必须是 http:// 或 https://".to_string());
+    }
+    if key.contains('\r') || key.contains('\n') {
+        return Err("API Key 不能包含换行符".to_string());
+    }
     let mut command = std::process::Command::new("curl");
     archtype_net::hide_console(&mut command);
     command
         .arg("-sSL")
         .arg("--fail")
+        .arg("--proto")
+        .arg("=http,https")
+        .arg("--proto-redir")
+        .arg("=http,https")
         .arg("--max-time")
         .arg(timeout.to_string())
         .arg("-A")
@@ -472,7 +497,7 @@ fn curl(url: &str, key: &str, body: Option<&str>, timeout: u32) -> Result<String
             .arg("--data-binary")
             .arg("@-");
     }
-    command.arg(url);
+    command.arg("--").arg(url);
     command.stdin(std::process::Stdio::piped());
     let mut child = command
         .stdout(std::process::Stdio::piped())
@@ -513,13 +538,21 @@ fn nnlm_model_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
             .map_err(|error| format!("这个压缩包打不开：{error}"))?;
         let mut found = None;
         for index in 0..archive.len() {
-            let Ok(mut entry) = archive.by_index(index) else {
+            let Ok(entry) = archive.by_index(index) else {
                 continue;
             };
             let name = entry.name().to_string();
             if name == "nlrgpt2_nnlm.bin" || name.ends_with("/nlrgpt2_nnlm.bin") {
+                const MAX_NNLM_BYTES: u64 = 200 << 20;
                 let mut bytes = Vec::new();
-                if entry.read_to_end(&mut bytes).is_ok() {
+                if entry
+                    .take(MAX_NNLM_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .is_ok()
+                {
+                    if bytes.len() as u64 > MAX_NNLM_BYTES {
+                        return Err("解压后的模型文件过大，不装".to_string());
+                    }
                     found = Some(bytes);
                 }
                 break;
@@ -760,6 +793,10 @@ fn update_download(
         .args([
             "-sSL",
             "--fail",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "--max-time",
             "1800",
             "-A",
@@ -768,6 +805,7 @@ fn update_download(
             &hdr,
             "-o",
             &part,
+            "--",
             url,
         ])
         .spawn()
@@ -839,10 +877,15 @@ fn probe_url_size(url: &str) -> Option<u64> {
             "-I",
             "-L",
             "--fail",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "--max-time",
             "20",
             "-A",
             &format!("ArchType/{}", Config::version()),
+            "--",
             url,
         ])
         .output()
@@ -1009,14 +1052,19 @@ fn unzip_voice(pack: &str, folder: &str) -> Result<(), String> {
     let file = fs::File::open(pack).map_err(|error| error.to_string())?;
     let mut outer =
         zip::ZipArchive::new(file).map_err(|error| format!("语音包格式不对：{error}"))?;
+    const MAX_VOICE_BYTES: u64 = 300 << 20;
     let mut inner_bytes = Vec::new();
     {
-        let mut inner = outer
+        let inner = outer
             .by_name(VOICE_MODEL_INNER)
             .map_err(|error| format!("语音包里没有模型：{error}"))?;
         inner
+            .take(MAX_VOICE_BYTES + 1)
             .read_to_end(&mut inner_bytes)
             .map_err(|error| error.to_string())?;
+        if inner_bytes.len() as u64 > MAX_VOICE_BYTES {
+            return Err("语音包内层压缩包过大，不安装".to_string());
+        }
     }
     let mut inner = zip::ZipArchive::new(std::io::Cursor::new(inner_bytes))
         .map_err(|error| format!("语音包格式不对：{error}"))?;
@@ -1024,7 +1072,7 @@ fn unzip_voice(pack: &str, folder: &str) -> Result<(), String> {
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
     for index in 0..inner.len() {
-        let mut entry = inner.by_index(index).map_err(|error| error.to_string())?;
+        let entry = inner.by_index(index).map_err(|error| error.to_string())?;
         if entry.is_dir() {
             continue;
         }
@@ -1035,7 +1083,12 @@ fn unzip_voice(pack: &str, folder: &str) -> Result<(), String> {
         }
         let mut out =
             fs::File::create(format!("{staging}/{base}")).map_err(|error| error.to_string())?;
-        std::io::copy(&mut entry, &mut out).map_err(|error| error.to_string())?;
+        let copied = std::io::copy(&mut entry.take(MAX_VOICE_BYTES + 1), &mut out)
+            .map_err(|error| error.to_string())?;
+        if copied > MAX_VOICE_BYTES {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("语音模型文件 {base} 过大，不安装"));
+        }
     }
     let has_xnet = fs::read_dir(&staging)
         .map(|entries| {
@@ -1066,6 +1119,7 @@ fn download_voice_pack(pack: &str) -> Result<(), String> {
     fs::create_dir_all(Config::data_dir()).map_err(|e| e.to_string())?;
     let have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     let agent = ureq::Agent::config_builder()
+        .https_only(true)
         .timeout_global(Some(std::time::Duration::from_secs(60 * 30)))
         .build()
         .new_agent();
@@ -1137,6 +1191,7 @@ fn download_resumable(
     let have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     // 连接阶段单独设短超时：IPv6 不通时尽快失败，让 ureq 回退到 IPv4
     let agent = ureq::Agent::config_builder()
+        .https_only(true)
         .timeout_connect(Some(std::time::Duration::from_secs(10)))
         .timeout_global(Some(std::time::Duration::from_secs(60 * 60)))
         .build()
@@ -1493,14 +1548,11 @@ impl Config {
                 "org.fcitx.Fcitx.Controller1.Restart",
             ])
             .status()
-            .map(|s| s.success())
-            .unwrap_or_else(|_| {
-                std::process::Command::new("fcitx5-remote")
-                    .arg("-r")
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-            });
+            .is_ok_and(|s| s.success())
+            || std::process::Command::new("fcitx5-remote")
+                .arg("-r")
+                .status()
+                .is_ok_and(|s| s.success());
         // 若正在运行 Wayland/GTK4 语音浮条（如更新包后旧二进制还在驻留），顺带重启成新版。
         // 注意 Linux /proc/<pid>/comm 截断到 15 字符，必须用 pgrep -f 匹配完整命令行。
         #[cfg(target_os = "linux")]
@@ -1772,7 +1824,7 @@ impl Config {
             return format!("建不了目录：{error}");
         }
         let path = format!("{dir}/nlrgpt2_nnlm.bin");
-        let tmp = format!("{path}.tmp");
+        let tmp = unique_tmp(&path);
         if let Err(error) = fs::write(&tmp, &model) {
             return format!("写不进文件：{error}");
         }
@@ -2621,7 +2673,16 @@ impl Config {
     pub fn custom_word_add(word: String, pinyin: String) -> bool {
         let word = word.trim();
         let pinyin = pinyin.trim();
-        if word.is_empty() || pinyin.is_empty() || word.contains('\t') || pinyin.contains('\t') {
+        let valid_pinyin = !pinyin.is_empty()
+            && pinyin
+                .chars()
+                .all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '\'');
+        if word.is_empty()
+            || !valid_pinyin
+            || word.contains('\t')
+            || word.contains('\n')
+            || word.contains('\r')
+        {
             return false;
         }
         let path = format!("{}/custom.tsv", Config::data_dir());
@@ -2740,7 +2801,7 @@ impl Config {
         // 先建同目录临时文件（先删可能残留的 .tmp 再 create_new + 0600），再 rename：
         // 不留「先 0644 再 chmod」的空窗，也不会因上次崩溃遗留 .tmp 永久失败
         use std::io::Write;
-        let tmp = format!("{path}.tmp");
+        let tmp = unique_tmp(&path);
         let _ = fs::remove_file(&tmp);
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -2782,9 +2843,13 @@ impl Config {
         true
     }
 
-    /// 用系统默认程序打开链接。
+    /// 用系统默认程序打开链接（仅允许 http:// 或 https://）。
     pub fn open_url(url: String) -> bool {
-        open_with_system(&url)
+        let url = url.trim();
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return false;
+        }
+        open_with_system(url)
     }
 }
 
@@ -3064,14 +3129,28 @@ fn parse_hotkey_section(text: &str) -> Vec<(String, Vec<String>)> {
             break;
         };
         let inside = &inner[..end_idx];
-        // inside 形如 '0': <'Shift_L'>, '1': <'Shift_R'>，单引号里的是按键
-        let keys: Vec<String> = inside
-            .split('\'')
-            .enumerate()
-            .filter(|(k, _)| k % 2 == 1)
-            .map(|(_, v)| v.to_string())
-            .filter(|v| !v.is_empty())
-            .collect();
+        // inside 形如 '0': <'Shift_L'>, '1': <'Shift_R'>，按单引号转义提取键名
+        let mut keys = Vec::new();
+        let mut chars = inside.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                let mut val = String::new();
+                while let Some(ch) = chars.next() {
+                    if ch == '\\' {
+                        if let Some(esc) = chars.next() {
+                            val.push(esc);
+                        }
+                    } else if ch == '\'' {
+                        break;
+                    } else {
+                        val.push(ch);
+                    }
+                }
+                if !val.is_empty() && !val.chars().all(|d| d.is_ascii_digit()) {
+                    keys.push(val);
+                }
+            }
+        }
         if name != "Hotkey" {
             result.push((name.to_string(), keys));
         }
@@ -3108,15 +3187,20 @@ fn fcitx_option_keys(option: &str) -> Vec<String> {
 /// 通过 D-Bus SetConfig 写入快捷键列表。updates 是 (选项, 按键列表)。成功返回 true。
 /// 格式与旧版 hotkey_config_variant 一致：外层 {"Hotkey": {选项: {"0": 键, "1": 键}}}，
 /// 每个按键列表是下标为字符串的字典（不是数组）。
+fn escape_gvariant_str(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
 fn fcitx_set_hotkeys(updates: &[(String, Vec<String>)]) -> bool {
     let mut options = Vec::new();
     for (option, keys) in updates {
+        let opt = escape_gvariant_str(option);
         let items: Vec<String> = keys
             .iter()
             .enumerate()
-            .map(|(i, k)| format!("'{i}': <'{k}'>"))
+            .map(|(i, k)| format!("'{i}': <'{}'>", escape_gvariant_str(k)))
             .collect();
-        options.push(format!("'{option}': <{{{}}}>", items.join(", ")));
+        options.push(format!("'{opt}': <{{{}}}>", items.join(", ")));
     }
     let hotkey = format!("{{{}}}", options.join(", "));
     // SetConfig 的第二个参数是 variant，外层必须用 <...> 包住
@@ -3259,10 +3343,30 @@ fn fetch_and_verify(url: &str, dest: &std::path::Path, size: u64, sha: &str) -> 
     Ok(())
 }
 
-/// 列出压缩包成员（tar -tzf）。解包前用它做安全检查。
+/// 列出压缩包成员（tar -tzf），同时检查 -tvzf 拒绝符号链接/硬链接/设备文件。
 fn tar_members(archive: &str) -> Result<Vec<String>, String> {
+    let mut tv = std::process::Command::new("tar");
+    archtype_net::hide_console(&mut tv);
+    #[cfg(target_os = "linux")]
+    tv.arg("--force-local");
+    let tv_out = tv
+        .args(["-tvzf", archive])
+        .output()
+        .map_err(|e| format!("跑不了 tar：{e}"))?;
+    if !tv_out.status.success() {
+        return Err("读不了压缩包".to_string());
+    }
+    for line in String::from_utf8_lossy(&tv_out.stdout).lines() {
+        let first = line.as_bytes().first().copied().unwrap_or(b'?');
+        if first != b'-' && first != b'd' {
+            return Err(format!("压缩包里有非普通文件条目（{line}），不安装"));
+        }
+    }
+
     let mut cmd = std::process::Command::new("tar");
     archtype_net::hide_console(&mut cmd);
+    #[cfg(target_os = "linux")]
+    cmd.arg("--force-local");
     let output = cmd
         .args(["-tzf", archive])
         .output()
@@ -3318,6 +3422,8 @@ fn install_llama() -> Result<(), String> {
     // 剥掉顶层 `llama-<build>/`，让 llama-server 和动态库直接落在 `<data_dir>/llama/`，与核心一致
     let mut cmd = std::process::Command::new("tar");
     archtype_net::hide_console(&mut cmd);
+    #[cfg(target_os = "linux")]
+    cmd.arg("--force-local");
     let status = cmd
         .arg("-xzf")
         .arg(&archive)
@@ -3459,6 +3565,7 @@ fn lexicon_download_work() -> Result<String, String> {
     // 下载到 .part（续传），边下边算 SHA256
     set_lexicon_state("downloading");
     let agent = ureq::Agent::config_builder()
+        .https_only(true)
         .timeout_connect(Some(std::time::Duration::from_secs(10)))
         .timeout_global(Some(std::time::Duration::from_secs(60 * 30)))
         .build()
@@ -3646,24 +3753,129 @@ fn load_lexicon() -> Option<std::sync::Arc<String>> {
     None
 }
 
-/// 在词库里查一个词（或单字）的编码：行格式 "编码\t词\t频率"，取频率最高的一条。
-/// 只精确比较第二列，不会误中别的行。查不到返回 None。
-fn best_code_for(data: &str, word: &str) -> Option<String> {
-    let mut best: Option<(f64, &str)> = None;
-    for line in data.lines() {
-        let mut cols = line.split('\t');
-        let (Some(code), Some(text), Some(freq)) = (cols.next(), cols.next(), cols.next()) else {
-            continue;
-        };
-        if text != word {
-            continue;
-        }
-        let freq = freq.trim().parse::<f64>().unwrap_or(0.0);
-        if best.is_none_or(|(best_freq, _)| freq > best_freq) {
-            best = Some((freq, code));
+/// 解析 `# archtype-lexicon: compact-v1 [default-freq=<f>]` 文件头，返回 `default-freq`。
+fn parse_compact_lexicon_header(line: &str) -> Option<f64> {
+    let rest = line.strip_prefix("# archtype-lexicon:")?.trim();
+    let mut tokens = rest.split_whitespace();
+    if tokens.next() != Some("compact-v1") {
+        return None;
+    }
+    let mut default_freq = 0.0f64;
+    for tok in tokens {
+        if let Some(val) = tok.strip_prefix("default-freq=")
+            && let Ok(f) = val.parse::<f64>()
+            && f.is_finite()
+            && f >= 0.0
+        {
+            default_freq = f;
         }
     }
-    best.map(|(_, code)| code.to_string())
+    Some(default_freq)
+}
+
+/// 在词库里猜一个词的拼音编码（兼容标准 3 列 TSV 与 `compact-v1` 紧凑格式）：
+/// 先整词查，查不到就逐字拼接；有字查不出返回 ""。
+fn guess_pinyin_in(data: &str, word: &str) -> String {
+    if word.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = word.chars().collect();
+    let mut best_word: Option<(f64, String)> = None;
+    let mut best_chars: Vec<Option<(f64, String)>> = vec![None; chars.len()];
+    let mut default_py: std::collections::HashMap<char, (f64, String)> =
+        std::collections::HashMap::new();
+    let mut compact_default_freq: Option<f64> = None;
+
+    for raw in data.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('#') {
+            if compact_default_freq.is_none() {
+                compact_default_freq = parse_compact_lexicon_header(line);
+            }
+            continue;
+        }
+        let mut cols = line.split('\t');
+        let (Some(col1), Some(text)) = (cols.next(), cols.next()) else {
+            continue;
+        };
+        let freq = match cols.next() {
+            Some(f) if !f.is_empty() => f.trim().parse::<f64>().unwrap_or(0.0),
+            _ => match compact_default_freq {
+                Some(df) => df,
+                None => continue,
+            },
+        };
+        if compact_default_freq.is_some()
+            && text.chars().count() == 1
+            && !col1.is_empty()
+            && let Some(ch) = text.chars().next()
+        {
+            let entry = default_py
+                .entry(ch)
+                .or_insert_with(|| (freq, col1.to_string()));
+            if freq > entry.0 {
+                *entry = (freq, col1.to_string());
+            }
+        }
+        let expand_code = |col1: &str, text: &str| -> Option<String> {
+            if compact_default_freq.is_none() {
+                return (!col1.is_empty()).then(|| col1.to_string());
+            }
+            if col1.is_empty() {
+                let mut parts = Vec::new();
+                for ch in text.chars() {
+                    parts.push(default_py.get(&ch)?.1.as_str());
+                }
+                return Some(parts.join(" "));
+            }
+            if col1.split(' ').any(|tok| tok == ".") {
+                let text_chars: Vec<char> = text.chars().collect();
+                let mut parts = Vec::new();
+                for (idx, tok) in col1.split(' ').enumerate() {
+                    if tok == "." {
+                        let ch = *text_chars.get(idx)?;
+                        parts.push(default_py.get(&ch)?.1.as_str());
+                    } else {
+                        parts.push(tok);
+                    }
+                }
+                return Some(parts.join(" "));
+            }
+            Some(col1.to_string())
+        };
+        if text == word
+            && best_word.as_ref().is_none_or(|(old, _)| freq > *old)
+            && let Some(code) = expand_code(col1, text)
+        {
+            best_word = Some((freq, code));
+        }
+        if text.chars().count() == 1
+            && let Some(ch) = text.chars().next()
+        {
+            for (slot, &target) in chars.iter().enumerate() {
+                if target == ch
+                    && best_chars[slot].as_ref().is_none_or(|(old, _)| freq > *old)
+                    && let Some(code) = expand_code(col1, text)
+                {
+                    best_chars[slot] = Some((freq, code));
+                }
+            }
+        }
+    }
+    if let Some((_, code)) = best_word {
+        return code;
+    }
+    let mut readings = Vec::with_capacity(chars.len());
+    for slot in best_chars {
+        match slot {
+            Some((_, code)) => readings.push(code),
+            None => return String::new(),
+        }
+    }
+    readings.join(" ")
 }
 
 /// 猜一个词的拼音编码：先整词查，查不到就逐字拼接；有字查不出返回 ""。
@@ -3675,17 +3887,7 @@ pub fn pinyin_guess(word: String) -> String {
     let Some(data) = load_lexicon() else {
         return String::new();
     };
-    if let Some(code) = best_code_for(&data, &word) {
-        return code;
-    }
-    let mut readings = Vec::new();
-    for ch in word.chars() {
-        match best_code_for(&data, &ch.to_string()) {
-            Some(code) => readings.push(code),
-            None => return String::new(),
-        }
-    }
-    readings.join(" ")
+    guess_pinyin_in(&data, &word)
 }
 
 #[cfg(test)]
@@ -3825,5 +4027,22 @@ Content-Length: 58123456\r\n";
             parse_last_content_length("HTTP/2 200\r\nTransfer-Encoding: chunked\r\n"),
             0
         );
+    }
+
+    #[test]
+    fn guesses_pinyin_from_compact_v1_lexicon() {
+        let compact = "\
+# archtype-lexicon: compact-v1 default-freq=100\n\
+yi\t一\t900\n\
+ni\t你\t500\n\
+hao\t好\t400\n\
+xing\t行\t600\n\
+hang\t行\t200\n\
+\t你好\n\
+. hang\t一行\t300\n";
+        assert_eq!(guess_pinyin_in(compact, "你好"), "ni hao");
+        assert_eq!(guess_pinyin_in(compact, "一行"), "yi hang");
+        assert_eq!(guess_pinyin_in(compact, "好你"), "hao ni");
+        assert_eq!(guess_pinyin_in(compact, "未知"), "");
     }
 }

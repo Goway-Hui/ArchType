@@ -19,7 +19,7 @@ mkdir -p "$OUT"
 command -v nsh >/dev/null || { echo "需要 nsh 0.8.x（curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.8.1 sh）" >&2; exit 1; }
 
 rm -rf settings-nsh/.nsh/out
-(cd settings-nsh && nsh package --target linux --app-version "$VERSION" -o .nsh/out >/dev/null)
+(cd settings-nsh && CARGO_PROFILE_RUNNER_STRIP=symbols nsh package --target linux --app-version "$VERSION" -o .nsh/out >/dev/null)
 
 archive=$(find settings-nsh/.nsh/out -maxdepth 1 -name '*.tar.gz' | head -1)
 [[ -f "$archive" ]] || { echo "nsh package 没有生成 tar.gz" >&2; exit 1; }

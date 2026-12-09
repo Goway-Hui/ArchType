@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# ArchType 一键安装：Ubuntu / Debian、Fedora（x86_64、arm64），Arch Linux、deepin（x86_64）。
+# ArchType 一键安装：macOS 12+（arm64、x86_64），Ubuntu / Debian、Fedora（x86_64、arm64），Arch Linux、deepin（x86_64）。
 #
 #   curl -fsSL https://raw.githubusercontent.com/Goway-Hui/ArchType/main/install.sh | bash
 #
 # 做这几件事：
 #   1. 从 GitHub Release 下载和你系统对应的最新安装包（词库已经在包里），按 SHA256SUMS 校验
-#   2. 用 apt-get / pacman / dnf 安装（含 fcitx5、GTK 4、WebKitGTK、GStreamer）
-#   3. 输入法框架不是 fcitx5 时，用 im-config 切到 fcitx5（之后要注销重新登录一次）
-#   4. 把 ArchType 加进 fcitx5 的输入法列表（fcitx5 正在运行时会先重启它一次）
+#   2. Linux：用 apt-get / pacman / dnf 安装（含 fcitx5、GTK 4）；macOS：安装到 ~/Library/Input Methods
+#   3. Linux 输入法框架不是 fcitx5 时，用 im-config 切到 fcitx5（之后要注销重新登录一次）
+#   4. Linux 把 ArchType 加进 fcitx5 的输入法列表（fcitx5 正在运行时会先重启它一次）
 #   3、4 两步是 archtype-config --setup 做的（直接装包的用户在「ArchType 设置」第一页点「一键设置」也是它）
 #
 # 再跑一遍就是升级到最新版。发行版和源码安装说明见 docs/INSTALL.md。
@@ -416,20 +416,19 @@ main() {
     [[ "$version" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+~^-]*$ ]] || die "无效的版本号：$version"
     base=${ARCHTYPE_BASE_URL:-"https://github.com/$REPO/releases/download/$tag"}
     package="ArchType-$version-macos.pkg"
-    local work
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' RETURN
-    fetch_sums "$base" "$work/SHA256SUMS" ||
+    MACOS_WORK=$(mktemp -d)
+    trap 'rm -rf "${MACOS_WORK:-}"' EXIT
+    fetch_sums "$base" "$MACOS_WORK/SHA256SUMS" ||
       die "下载 $base/SHA256SUMS 失败，请检查版本和网络；发布页：https://github.com/$REPO/releases"
-    expected=$(manifest_hash "$package" "$work/SHA256SUMS") ||
+    expected=$(manifest_hash "$package" "$MACOS_WORK/SHA256SUMS") ||
       die "ArchType $version 没有 macOS 安装包（${package}）；发布页：https://github.com/$REPO/releases"
     say "下载并校验 $package"
-    fetch "$base/$package" "$work/$package"
-    actual=$(shasum -a 256 "$work/$package" 2>/dev/null || sha256sum "$work/$package")
+    fetch "$base/$package" "$MACOS_WORK/$package"
+    actual=$(shasum -a 256 "$MACOS_WORK/$package" 2>/dev/null || sha256sum "$MACOS_WORK/$package")
     [[ "${actual%% *}" == "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" ]] || die "$package 校验和对不上，请重新下载"
 
     say "安装到 ~/Library/Input Methods（只装给当前用户）"
-    installer -pkg "$work/$package" -target CurrentUserHomeDirectory
+    installer -pkg "$MACOS_WORK/$package" -target CurrentUserHomeDirectory
     # 安装包的 postinstall 会登记并打开输入法，失败了也不报错：这里再确认一次，没打开就说实话
     local bin="$HOME/Library/Input Methods/ArchType.app/Contents/MacOS/ArchType"
     if [[ -x "$bin" ]] && "$bin" --enable >/dev/null 2>&1; then

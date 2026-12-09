@@ -4,7 +4,7 @@ ArchType 是 Fcitx 5 的输入法插件。安装时需要让插件、Fcitx 5 和
 安装包因此按发行版构建。源码构建会使用本机的 Fcitx 5 开发文件。
 
 最低要求：Fcitx 5.0、C++20 编译器、CMake 3.16。构建使用当前稳定版 Rust 和仓库的 `Cargo.lock`。
-默认启用的语音功能需要 ALSA。设置界面是 Rust + NSH 写的原生程序：构建需要 GTK 4.14+、libadwaita、WebKitGTK 6、GStreamer 的开发包和 `nsh` CLI，运行时只需要这些库（不需要 Python）；
+默认启用的语音功能需要 ALSA。设置界面是 Rust + NSH 写的原生程序：构建需要 GTK 4.14+ 开发包和 `nsh` CLI，运行时只需要 GTK 4（不需要 Python 或 WebKitGTK）；
 蓝色候选框主题和语音浮条（GNOME 扩展）需要 GNOME 45+。
 
 ## 选择安装方式
@@ -250,7 +250,7 @@ fcitx5-diagnose
 | 找不到 `libarchtype_core.a` | 先构建 Rust 核心；自定义 target 目录时用 `-DARCHTYPE_CORE_LIB=/绝对路径/libarchtype_core.a` |
 | 输入法列表没有 ArchType | 检查 `/usr/share/fcitx5/addon/archtype.conf`、`/usr/share/fcitx5/inputmethod/archtype.conf` 和插件库目录 |
 | 插件报 undefined symbol | 按本机发行版安装匹配包；Arch 完整升级，Manjaro 本机重编译 |
-| 设置界面打不开 | 缺 GTK 4 / libadwaita / WebKitGTK 6 的运行时库（设置界面是 NSH 的原生程序，不用 Python）；按第 1 节补齐，或看 `archtype-settings` 的报错 |
+| 设置界面打不开 | 缺 GTK 4 运行时库（设置界面是 NSH 的原生程序，不用 Python）；按第 1 节补齐，或看 `archtype-settings` 的报错 |
 | 只有少量候选 | 真实词库未加载，程序退回演示词典；检查 `lexicon.tsv` 路径 |
 | 只在部分应用里无法输入 | 检查应用所用 GTK / Qt 前端、X11 / Wayland 配置，并重启应用 |
 | emoji 显示方框 | Debian / Ubuntu 安装 `fonts-noto-color-emoji`；Arch 安装 `noto-fonts-emoji`；Fedora 安装 `google-noto-color-emoji-fonts` |
@@ -394,7 +394,7 @@ Silverblue / Kinoite 等桌面在宿主上使用匹配当前 Fedora 版本的 RP
 ```bash
 rpm-ostree install ./archtype-*.rpm fcitx5 fcitx5-configtool \
   fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6 \
-  gtk4 libadwaita webkitgtk6.0 libsoup3 gstreamer1 gstreamer1-plugins-base
+  gtk4 gtk4-layer-shell
 systemctl reboot
 ```
 

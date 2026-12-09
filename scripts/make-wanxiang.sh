@@ -41,7 +41,6 @@ python3 tools/rime2tsv.py "${skip_args[@]}" --scale-total "$SCALE_TOTAL" \
   "$SRC/wanxiang.dict.yaml" > "$OUT/lexicon.wanxiang.tsv"
 python3 tools/add_hotwords.py "$OUT/lexicon.wanxiang.tsv" data/hotwords.tsv > "$OUT/lexicon.tsv"
 rm "$OUT/lexicon.wanxiang.tsv"
-python3 tools/compact-lexicon.py "$OUT/lexicon.tsv" "$OUT/lexicon.tsv"
 cp "$SRC/LICENSE" "$OUT/LICENSE"
 
 COMMIT=$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)
@@ -61,11 +60,11 @@ ArchType 做的改动（tools/rime2tsv.py、tools/add_hotwords.py，脚本 scrip
 - 词频整体乘同一个系数，让总和为 ${SCALE_TOTAL}（和默认的雾凇词库同一个量级），
   排序不变。
 - 合进 ArchType 的热词表 data/hotwords.tsv（AI、工作、网络用语）。
-- 由 tools/compact-lexicon.py 转为无损紧凑格式（compact-v1）。
+- 保持标准 3 列 TSV 格式，兼容所有旧版（≤ v0.9.10）与新版客户端在线更新。
 没有用万象的 .gram 语法模型。
 EOF
 # 词库包版本 = 万象提交日期 + ArchType 的修订号（只改了转换方式时加 REV，万象换新日期时归 0）
-REV=1
+REV=2
 VERSION="${DATE//-/.}.$REV"
 echo "$VERSION" > "$OUT/VERSION"
 # 版本标记（docs/DATA.md「数据版本标记」）。名字不叫 lexicon.tsv：它不是安装包里那份词库的另一版，

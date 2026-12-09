@@ -546,17 +546,23 @@ unsafe fn arg(ptr: *const c_char) -> String {
 unsafe fn read_sized<T: Copy + Default>(ptr: *const T, size: u32) -> T {
     let mut value = T::default();
     let len = (size as usize).min(size_of::<T>());
-    unsafe {
-        ptr::copy_nonoverlapping(ptr as *const u8, &mut value as *mut T as *mut u8, len);
+    if len >= size_of::<u32>() {
+        unsafe {
+            ptr::copy_nonoverlapping(ptr as *const u8, &mut value as *mut T as *mut u8, len);
+        }
     }
     value
 }
 
 /// 按外壳的 out->size 写一个带 size 字段的结构体（size 字段写成实际写了多少字节）。
 unsafe fn write_sized<T: Copy>(out: *mut T, mut value: T) {
-    let len = (unsafe { *(out as *const u32) } as usize).min(size_of::<T>());
+    let raw_size = unsafe { ptr::read_unaligned(out as *const u32) } as usize;
+    if raw_size < size_of::<u32>() {
+        return;
+    }
+    let len = raw_size.min(size_of::<T>());
     unsafe {
-        *(&mut value as *mut T as *mut u32) = len as u32;
+        ptr::write_unaligned(&mut value as *mut T as *mut u32, len as u32);
         ptr::copy_nonoverlapping(&value as *const T as *const u8, out as *mut u8, len);
     }
 }
@@ -695,27 +701,30 @@ pub unsafe extern "C" fn archtype_session_new(
     engine: *mut ArchtypeEngineHandle,
     config: *const ArchtypeSessionConfig,
 ) -> *mut ArchtypeSession {
-    let mut session = Session::new();
-    session.set_engine(unsafe { engine_ref(engine) });
-    if !config.is_null() {
-        session.configure(unsafe { read_sized(config, (*config).size) }.to_config());
-    }
-    let mut handle = Box::new(ArchtypeSession {
-        session,
-        c_candidates: Vec::new(),
-        c_generation: 0,
-        frame: ArchtypeFrame::default(),
-        commit: None,
-        preedit: CString::default(),
-        shown_start: 0,
-        last_choice: None,
-        text: CString::default(),
-        translate: Default::default(),
-        aux: CString::default(),
-        backend: None,
-    });
-    handle.current(false);
-    Box::into_raw(handle)
+    crate::ffi::ffi_guard(ptr::null_mut(), || {
+        let mut session = Session::new();
+        session.set_engine(unsafe { engine_ref(engine) });
+        if !config.is_null() {
+            let sz = unsafe { ptr::read_unaligned(config as *const u32) };
+            session.configure(unsafe { read_sized(config, sz) }.to_config());
+        }
+        let mut handle = Box::new(ArchtypeSession {
+            session,
+            c_candidates: Vec::new(),
+            c_generation: 0,
+            frame: ArchtypeFrame::default(),
+            commit: None,
+            preedit: CString::default(),
+            shown_start: 0,
+            last_choice: None,
+            text: CString::default(),
+            translate: Default::default(),
+            aux: CString::default(),
+            backend: None,
+        });
+        handle.current(false);
+        Box::into_raw(handle)
+    })
 }
 
 /// 换引擎（词库在后台载入好了），可以传 NULL。
@@ -724,9 +733,11 @@ pub unsafe extern "C" fn archtype_session_set_engine(
     session: *mut ArchtypeSession,
     engine: *mut ArchtypeEngineHandle,
 ) {
-    if let Some(handle) = unsafe { session.as_mut() } {
-        handle.session.set_engine(unsafe { engine_ref(engine) });
-    }
+    crate::ffi::ffi_guard((), || {
+        if let Some(handle) = unsafe { session.as_mut() } {
+            handle.session.set_engine(unsafe { engine_ref(engine) });
+        }
+    });
 }
 
 /// 改设置。config 为 NULL 时全用默认。
@@ -735,15 +746,18 @@ pub unsafe extern "C" fn archtype_session_configure(
     session: *mut ArchtypeSession,
     config: *const ArchtypeSessionConfig,
 ) {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return;
-    };
-    let config = if config.is_null() {
-        Config::default()
-    } else {
-        unsafe { read_sized(config, (*config).size) }.to_config()
-    };
-    handle.session.configure(config);
+    crate::ffi::ffi_guard((), || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return;
+        };
+        let config = if config.is_null() {
+            Config::default()
+        } else {
+            let sz = unsafe { ptr::read_unaligned(config as *const u32) };
+            unsafe { read_sized(config, sz) }.to_config()
+        };
+        handle.session.configure(config);
+    });
 }
 
 /// 现在的编辑区（不处理按键，handled 为 0）。session 为 NULL 时返回 NULL。
@@ -751,17 +765,19 @@ pub unsafe extern "C" fn archtype_session_configure(
 pub unsafe extern "C" fn archtype_session_frame(
     session: *mut ArchtypeSession,
 ) -> *const ArchtypeFrame {
-    match unsafe { session.as_mut() } {
+    crate::ffi::ffi_guard(ptr::null(), || match unsafe { session.as_mut() } {
         Some(handle) => handle.current(false),
         None => ptr::null(),
-    }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn archtype_session_free(session: *mut ArchtypeSession) {
-    if !session.is_null() {
-        drop(unsafe { Box::from_raw(session) });
-    }
+    crate::ffi::ffi_guard((), || {
+        if !session.is_null() {
+            drop(unsafe { Box::from_raw(session) });
+        }
+    });
 }
 
 /// 处理一次按键。session 或 key 为 NULL 时返回 NULL。
@@ -770,27 +786,30 @@ pub unsafe extern "C" fn archtype_session_key(
     session: *mut ArchtypeSession,
     key: *const ArchtypeKey,
 ) -> *const ArchtypeFrame {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return ptr::null();
-    };
-    if key.is_null() {
-        set_last_error("key is null");
-        return ptr::null();
-    }
-    let raw = unsafe { read_sized(key, (*key).size) };
-    let key = Key {
-        keysym: raw.keysym,
-        modifiers: raw.modifiers,
-        release: raw.release != 0,
-        prev_char: char::from_u32(raw.prev_char).filter(|&c| c != '\0'),
-        action: key_action(raw.action),
-        hints: raw.hints,
-        code: raw.code,
-        repeat: raw.repeat != 0,
-        time_ms: raw.time_ms,
-        next_char: char::from_u32(raw.next_char).filter(|&c| c != '\0'),
-    };
-    handle.run("key", |session| session.key(&key))
+    crate::ffi::ffi_guard(ptr::null(), || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return ptr::null();
+        };
+        if key.is_null() {
+            set_last_error("key is null");
+            return ptr::null();
+        }
+        let sz = unsafe { ptr::read_unaligned(key as *const u32) };
+        let raw = unsafe { read_sized(key, sz) };
+        let key = Key {
+            keysym: raw.keysym,
+            modifiers: raw.modifiers,
+            release: raw.release != 0,
+            prev_char: char::from_u32(raw.prev_char).filter(|&c| c != '\0'),
+            action: key_action(raw.action),
+            hints: raw.hints,
+            code: raw.code,
+            repeat: raw.repeat != 0,
+            time_ms: raw.time_ms,
+            next_char: char::from_u32(raw.next_char).filter(|&c| c != '\0'),
+        };
+        handle.run("key", |session| session.key(&key))
+    })
 }
 
 /// 选候选框里显示的第 index 个（一页，或展开面板的一屏；鼠标点候选）。序号不对时 handled 为 0。
@@ -799,10 +818,12 @@ pub unsafe extern "C" fn archtype_session_select(
     session: *mut ArchtypeSession,
     index: usize,
 ) -> *const ArchtypeFrame {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return ptr::null();
-    };
-    handle.run("select", |session| session.select(index))
+    crate::ffi::ffi_guard(ptr::null(), || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return ptr::null();
+        };
+        handle.run("select", |session| session.select(index))
+    })
 }
 
 /// 上一次返回的 frame 里显示的第 index 个候选（0 起，小于 cand_count）。越界或 NULL 返回 NULL。
@@ -811,7 +832,9 @@ pub unsafe extern "C" fn archtype_session_candidate(
     session: *mut ArchtypeSession,
     index: usize,
 ) -> *const c_char {
-    unsafe { shown_candidate(session, index) }.map_or(ptr::null(), |c| c.text.as_ptr())
+    crate::ffi::ffi_guard(ptr::null(), || {
+        unsafe { shown_candidate(session, index) }.map_or(ptr::null(), |c| c.text.as_ptr())
+    })
 }
 
 /// 上一次返回的 frame 里显示的第 index 个候选后面的小字（1.10，五笔的编码提示），没有是空串。
@@ -821,7 +844,9 @@ pub unsafe extern "C" fn archtype_session_candidate_comment(
     session: *mut ArchtypeSession,
     index: usize,
 ) -> *const c_char {
-    unsafe { shown_candidate(session, index) }.map_or(ptr::null(), |c| c.comment.as_ptr())
+    crate::ffi::ffi_guard(ptr::null(), || {
+        unsafe { shown_candidate(session, index) }.map_or(ptr::null(), |c| c.comment.as_ptr())
+    })
 }
 
 /// 上一次的 frame 里显示的第 index 个候选。
@@ -865,8 +890,10 @@ pub unsafe extern "C" fn archtype_session_set_mode(
 /// 现在的输入模式，`ARCHTYPE_MODE_*`；session 为 NULL 时是中文。（1.10 起）
 #[no_mangle]
 pub unsafe extern "C" fn archtype_session_mode(session: *const ArchtypeSession) -> c_int {
-    unsafe { session.as_ref() }.map_or(ARCHTYPE_MODE_CHINESE, |handle| {
-        mode_to_c(handle.session.mode())
+    crate::ffi::ffi_guard(ARCHTYPE_MODE_CHINESE, || {
+        unsafe { session.as_ref() }.map_or(ARCHTYPE_MODE_CHINESE, |handle| {
+            mode_to_c(handle.session.mode())
+        })
     })
 }
 
@@ -877,17 +904,19 @@ pub unsafe extern "C" fn archtype_session_set_translator(
     session: *mut ArchtypeSession,
     translator: *mut crate::translate_ffi::ArchtypeTranslator,
 ) {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return;
-    };
-    // 生命周期由外壳保证（和引擎一样）
-    let backend: Option<&'static dyn crate::session::TranslateBackend> =
-        unsafe { translator.as_ref() }.map(|t| {
-            let inner: &dyn crate::session::TranslateBackend = &t.translator;
-            unsafe { &*(inner as *const dyn crate::session::TranslateBackend) }
-        });
-    handle.session.set_translator(backend);
-    handle.backend = None;
+    crate::ffi::ffi_guard((), || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return;
+        };
+        // 生命周期由外壳保证（和引擎一样）
+        let backend: Option<&'static dyn crate::session::TranslateBackend> =
+            unsafe { translator.as_ref() }.map(|t| {
+                let inner: &dyn crate::session::TranslateBackend = &t.translator;
+                unsafe { &*(inner as *const dyn crate::session::TranslateBackend) }
+            });
+        handle.session.set_translator(backend);
+        handle.backend = None;
+    });
 }
 
 /// 互译用外壳自己的翻译器（函数表，macOS 外壳）；NULL 表示没有翻译器。表里的 user 要比会话活得久，
@@ -897,24 +926,27 @@ pub unsafe extern "C" fn archtype_session_set_translate_backend(
     session: *mut ArchtypeSession,
     backend: *const ArchtypeTranslateBackend,
 ) {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return;
-    };
-    let boxed: Option<Box<dyn crate::session::TranslateBackend>> = if backend.is_null() {
-        None
-    } else {
-        let raw = unsafe { read_sized(backend, (*backend).size) };
-        Some(Box::new(CBackend(raw)))
-    };
-    // 先断开会话对旧翻译器的借用，再把新盒子安放到最终位置，最后从最终位置借出引用
-    // （若先借出再移动 Box，在 Stacked Borrows 下移动 Box 会令先前派生的引用失效）。
-    handle.session.set_translator(None);
-    handle.backend = boxed;
-    let borrowed: Option<&'static dyn crate::session::TranslateBackend> = handle
-        .backend
-        .as_deref()
-        .map(|b| unsafe { &*(b as *const dyn crate::session::TranslateBackend) });
-    handle.session.set_translator(borrowed);
+    crate::ffi::ffi_guard((), || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return;
+        };
+        let boxed: Option<Box<dyn crate::session::TranslateBackend>> = if backend.is_null() {
+            None
+        } else {
+            let sz = unsafe { ptr::read_unaligned(backend as *const u32) };
+            let raw = unsafe { read_sized(backend, sz) };
+            Some(Box::new(CBackend(raw)))
+        };
+        // 先断开会话对旧翻译器的借用，再把新盒子安放到最终位置，最后从最终位置借出引用
+        // （若先借出再移动 Box，在 Stacked Borrows 下移动 Box 会令先前派生的引用失效）。
+        handle.session.set_translator(None);
+        handle.backend = boxed;
+        let borrowed: Option<&'static dyn crate::session::TranslateBackend> = handle
+            .backend
+            .as_deref()
+            .map(|b| unsafe { &*(b as *const dyn crate::session::TranslateBackend) });
+        handle.session.set_translator(borrowed);
+    });
 }
 
 /// 定时器到了（frame->wake_after_ms 排的）：该发翻译请求的发，按过回车且译好了的放进 frame->commit。
@@ -984,44 +1016,53 @@ pub unsafe extern "C" fn archtype_session_open_tool(
 /// 开着的面板，`ARCHTYPE_TOOL_*`（没开是 NONE）。（1.10 起）
 #[no_mangle]
 pub unsafe extern "C" fn archtype_session_open_panel(session: *const ArchtypeSession) -> c_int {
-    let Some(handle) = (unsafe { session.as_ref() }) else {
-        return ARCHTYPE_TOOL_NONE;
-    };
-    match handle.session.open_panel() {
-        None => ARCHTYPE_TOOL_NONE,
-        Some(Tool::Menu) => ARCHTYPE_TOOL_MENU,
-        Some(Tool::Clipboard) => ARCHTYPE_TOOL_CLIPBOARD,
-        Some(Tool::Phrases) => ARCHTYPE_TOOL_PHRASES,
-        Some(Tool::Emoji { symbols: true }) => ARCHTYPE_TOOL_SYMBOLS,
-        Some(Tool::Emoji { symbols: false }) => ARCHTYPE_TOOL_EMOJI,
-    }
+    crate::ffi::ffi_guard(ARCHTYPE_TOOL_NONE, || {
+        let Some(handle) = (unsafe { session.as_ref() }) else {
+            return ARCHTYPE_TOOL_NONE;
+        };
+        match handle.session.open_panel() {
+            None => ARCHTYPE_TOOL_NONE,
+            Some(Tool::Menu) => ARCHTYPE_TOOL_MENU,
+            Some(Tool::Clipboard) => ARCHTYPE_TOOL_CLIPBOARD,
+            Some(Tool::Phrases) => ARCHTYPE_TOOL_PHRASES,
+            Some(Tool::Emoji { symbols: true }) => ARCHTYPE_TOOL_SYMBOLS,
+            Some(Tool::Emoji { symbols: false }) => ARCHTYPE_TOOL_EMOJI,
+        }
+    })
 }
 
 /// 联想开着（上屏以后的联想行，`ARCHTYPE_PANEL_ASSOCIATION`）返回 1，没有是 0。不改会话，
 /// 之前拿到的 frame 照样有效。（1.11 起）
 #[no_mangle]
 pub unsafe extern "C" fn archtype_session_association(session: *const ArchtypeSession) -> c_int {
-    unsafe { session.as_ref() }.map_or(0, |handle| c_int::from(handle.session.association_open()))
+    crate::ffi::ffi_guard(0, || {
+        unsafe { session.as_ref() }
+            .map_or(0, |handle| c_int::from(handle.session.association_open()))
+    })
 }
 
 /// 最近用过的 emoji 存在这个文件（一行一个，进程内所有会话共用；读进已有的）。
 /// NULL 或空串：只记在内存里，并清空。（1.10 起）
 #[no_mangle]
 pub unsafe extern "C" fn archtype_recent_emoji_path(path: *const c_char) {
-    crate::recent_emoji::set_path(&unsafe { arg(path) });
+    crate::ffi::ffi_guard((), || {
+        crate::recent_emoji::set_path(&unsafe { arg(path) });
+    });
 }
 
 /// 最近用过的 emoji，最近的在前；用 archtype_candidates_* 读取并释放。（1.10 起）
 #[no_mangle]
 pub extern "C" fn archtype_recent_emoji_list() -> *mut crate::ffi::ArchtypeCandidates {
-    let texts: Vec<CString> = crate::recent_emoji::list()
-        .iter()
-        .map(|t| to_c(t))
-        .collect();
-    let scores = vec![0.0; texts.len()];
-    Box::into_raw(Box::new(crate::ffi::ArchtypeCandidates::plain(
-        texts, scores,
-    )))
+    crate::ffi::ffi_guard(ptr::null_mut(), || {
+        let texts: Vec<CString> = crate::recent_emoji::list()
+            .iter()
+            .map(|t| to_c(t))
+            .collect();
+        let scores = vec![0.0; texts.len()];
+        Box::into_raw(Box::new(crate::ffi::ArchtypeCandidates::plain(
+            texts, scores,
+        )))
+    })
 }
 
 /// 攒着的原文（互译），没有是空串。在同一个会话下一次调用前有效。（1.10 起）
@@ -1029,11 +1070,13 @@ pub extern "C" fn archtype_recent_emoji_list() -> *mut crate::ffi::ArchtypeCandi
 pub unsafe extern "C" fn archtype_session_translate_source(
     session: *mut ArchtypeSession,
 ) -> *const c_char {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return EMPTY.as_ptr();
-    };
-    let source = handle.session.translate_source().to_owned();
-    handle.text(&source)
+    crate::ffi::ffi_guard(EMPTY.as_ptr(), || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return EMPTY.as_ptr();
+        };
+        let source = handle.session.translate_source().to_owned();
+        handle.text(&source)
+    })
 }
 
 /// 丢掉互译攒着的原文、取消这个会话的翻译请求（输入框失去焦点）。（1.10 起）
@@ -1041,12 +1084,14 @@ pub unsafe extern "C" fn archtype_session_translate_source(
 pub unsafe extern "C" fn archtype_session_translate_clear(
     session: *mut ArchtypeSession,
 ) -> *const ArchtypeFrame {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return ptr::null();
-    };
-    handle.run("translate_clear", |session| {
-        session.clear_translation();
-        session.frame(true)
+    crate::ffi::ffi_guard(ptr::null(), || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return ptr::null();
+        };
+        handle.run("translate_clear", |session| {
+            session.clear_translation();
+            session.frame(true)
+        })
     })
 }
 
@@ -1055,11 +1100,13 @@ pub unsafe extern "C" fn archtype_session_translate_clear(
 /// 全部原始输入（含已选词用掉的部分）。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_session_input(session: *mut ArchtypeSession) -> *const c_char {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return ptr::null();
-    };
-    let text = handle.session.input().to_owned();
-    handle.text(&text)
+    crate::ffi::ffi_guard(ptr::null(), || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return ptr::null();
+        };
+        let text = handle.session.input().to_owned();
+        handle.text(&text)
+    })
 }
 
 /// 还没选词的那部分原始输入。
@@ -1067,11 +1114,13 @@ pub unsafe extern "C" fn archtype_session_input(session: *mut ArchtypeSession) -
 pub unsafe extern "C" fn archtype_session_remaining(
     session: *mut ArchtypeSession,
 ) -> *const c_char {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return ptr::null();
-    };
-    let text = handle.session.remaining().to_owned();
-    handle.text(&text)
+    crate::ffi::ffi_guard(ptr::null(), || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return ptr::null();
+        };
+        let text = handle.session.remaining().to_owned();
+        handle.text(&text)
+    })
 }
 
 /// 已选的词连起来。
@@ -1079,11 +1128,13 @@ pub unsafe extern "C" fn archtype_session_remaining(
 pub unsafe extern "C" fn archtype_session_selected_text(
     session: *mut ArchtypeSession,
 ) -> *const c_char {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return ptr::null();
-    };
-    let text = handle.session.selected_text();
-    handle.text(&text)
+    crate::ffi::ffi_guard(ptr::null(), || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return ptr::null();
+        };
+        let text = handle.session.selected_text();
+        handle.text(&text)
+    })
 }
 
 /// 选第 index 个候选（全部候选里的序号，不分页）：句首词进已选栈，其余上屏并记选词，
@@ -1093,10 +1144,12 @@ pub unsafe extern "C" fn archtype_session_choose(
     session: *mut ArchtypeSession,
     index: usize,
 ) -> *const ArchtypeFrame {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return ptr::null();
-    };
-    handle.run("choose", |session| session.choose(index))
+    crate::ffi::ffi_guard(ptr::null(), || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return ptr::null();
+        };
+        handle.run("choose", |session| session.choose(index))
+    })
 }
 
 /// 候选框的状态写进 out（按 out->size 写）。返回 0 成功，-1 参数为 NULL。
@@ -1105,30 +1158,30 @@ pub unsafe extern "C" fn archtype_session_view(
     session: *mut ArchtypeSession,
     out: *mut ArchtypeSessionView,
 ) -> c_int {
-    let (Some(handle), false) = (unsafe { session.as_mut() }, out.is_null()) else {
-        return -1;
-    };
-    let inner = &mut handle.session;
-    let Ok(view) = panic::catch_unwind(panic::AssertUnwindSafe(|| inner.view())) else {
-        set_last_error("session view panicked");
-        return -1;
-    };
-    let value = ArchtypeSessionView {
-        size: 0,
-        page: view.page,
-        cursor: view.cursor,
-        expanded: c_int::from(view.expanded),
-        grid_cursor: view.grid_cursor,
-        generation: handle.session.generation(),
-    };
-    unsafe { write_sized(out, value) };
-    0
+    crate::ffi::ffi_guard(-1, || {
+        let (Some(handle), false) = (unsafe { session.as_mut() }, out.is_null()) else {
+            return -1;
+        };
+        let view = handle.session.view();
+        let value = ArchtypeSessionView {
+            size: 0,
+            page: view.page,
+            cursor: view.cursor,
+            expanded: c_int::from(view.expanded),
+            grid_cursor: view.grid_cursor,
+            generation: handle.session.generation(),
+        };
+        unsafe { write_sized(out, value) };
+        0
+    })
 }
 
 /// 全部候选的个数（不分页）。
 #[no_mangle]
 pub unsafe extern "C" fn archtype_session_candidate_total(session: *mut ArchtypeSession) -> usize {
-    unsafe { session.as_mut() }.map_or(0, |handle| handle.c_candidates().len())
+    crate::ffi::ffi_guard(0, || {
+        unsafe { session.as_mut() }.map_or(0, |handle| handle.c_candidates().len())
+    })
 }
 
 /// 第 index 个候选（不分页）写进 out（按 out->size 写）。返回 0 成功，-1 越界或参数为 NULL。
@@ -1139,17 +1192,19 @@ pub unsafe extern "C" fn archtype_session_candidate_info(
     index: usize,
     out: *mut ArchtypeCandidateInfo,
 ) -> c_int {
-    let Some(handle) = (unsafe { session.as_mut() }) else {
-        return -1;
-    };
-    if out.is_null() {
-        return -1;
-    }
-    let Some(c) = handle.c_candidates().get(index) else {
-        return -1;
-    };
-    unsafe { write_sized(out, c.info()) };
-    0
+    crate::ffi::ffi_guard(-1, || {
+        let Some(handle) = (unsafe { session.as_mut() }) else {
+            return -1;
+        };
+        if out.is_null() {
+            return -1;
+        }
+        let Some(c) = handle.c_candidates().get(index) else {
+            return -1;
+        };
+        unsafe { write_sized(out, c.info()) };
+        0
+    })
 }
 
 #[cfg(test)]

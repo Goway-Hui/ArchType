@@ -104,6 +104,9 @@ stdenv.mkDerivation {
     gsettings-desktop-schemas
   ];
 
+  # 只对 GTK4 图形程序（语音浮条与 NSH 设置界面 runner）做 wrapGApp，不包裹命令行工具
+  dontWrapGApps = true;
+
   # 自检工具默认去 /usr/share/archtype 找词库，改成本包的目录
   postPatch = ''
     substituteInPlace core/src/bin/check.rs \
@@ -173,6 +176,14 @@ EOF
       install -Dm644 data/WUBI-LICENSE "$out/share/licenses/archtype/LICENSE.rime-wubi"
     fi
 
+  '';
+
+  postFixup = ''
+    wrapGApp "$out/bin/archtype-voice-overlay"
+    runner=$(find "$out/lib/archtype/settings" -maxdepth 1 -type f -perm -u+x | head -1)
+    if [ -n "$runner" ]; then
+      wrapGApp "$runner"
+    fi
   '';
 
   passthru = {

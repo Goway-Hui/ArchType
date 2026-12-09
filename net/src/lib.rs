@@ -28,12 +28,17 @@ pub fn download(url: &str, path: &str) -> Result<(), String> {
         .args([
             "-sSL",
             "--fail",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "--max-time",
             "1800",
             "-A",
             &format!("ArchType/{}", env!("CARGO_PKG_VERSION")),
             "-o",
             &part,
+            "--",
             url,
         ])
         .status()
@@ -53,10 +58,15 @@ pub fn fetch(url: &str) -> Result<String, String> {
         .args([
             "-sSL",
             "--fail",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "--max-time",
             "20",
             "-A",
             &format!("ArchType/{}", env!("CARGO_PKG_VERSION")),
+            "--",
             url,
         ])
         .output()

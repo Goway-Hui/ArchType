@@ -546,8 +546,9 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let s = self.d.get(self.at..self.at + n).context("文件截断")?;
-        self.at += n;
+        let end = self.at.checked_add(n).context("文件截断")?;
+        let s = self.d.get(self.at..end).context("文件截断")?;
+        self.at = end;
         Ok(s)
     }
     fn u8(&mut self) -> Result<u8> {
@@ -558,7 +559,8 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
     fn u32s(&mut self, n: usize) -> Result<Vec<u32>> {
-        let b = self.take(n * 4)?;
+        let bytes = n.checked_mul(4).context("文件截断")?;
+        let b = self.take(bytes)?;
         Ok(b.chunks_exact(4)
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect())
@@ -654,7 +656,7 @@ pub fn set_data_marker(data: &[u8], marker: &DataMarker) -> Result<Vec<u8>> {
     if n == 0 {
         bail!("词表是空的（没有 <s>）");
     }
-    let mut words = Vec::with_capacity(n);
+    let mut words = Vec::with_capacity(n.min(data.len()).min(1 << 20));
     for _ in 0..n {
         let len = r.take(1)?[0] as usize;
         words.push(r.take(len)?);
@@ -664,10 +666,10 @@ pub fn set_data_marker(data: &[u8], marker: &DataMarker) -> Result<Vec<u8>> {
             || words[1].starts_with(datamark::LEGACY_KEY.as_bytes()));
 
     if version == VERSION {
-        let backoff = r.take(n * 4)?;
-        let starts = r.u32s(n + 1)?;
+        let backoff = r.take(n.checked_mul(4).context("文件截断")?)?;
+        let starts = r.u32s(n.checked_add(1).context("词表太大")?)?;
         let curs = r.u32s(m)?;
-        let scores = r.take(m * 4)?;
+        let scores = r.take(m.checked_mul(4).context("文件截断")?)?;
         if r.at != data.len() {
             bail!("文件末尾多了 {} 字节", data.len() - r.at);
         }
@@ -709,8 +711,8 @@ pub fn set_data_marker(data: &[u8], marker: &DataMarker) -> Result<Vec<u8>> {
     // version == VERSION_V2
     let body_start = r.at;
     let mode = ScoreMode::from_byte(r.u8()?)?;
-    let backoff = r.take(n * 2)?;
-    let mut row_lens = Vec::with_capacity(n);
+    let backoff = r.take(n.checked_mul(2).context("文件截断")?)?;
+    let mut row_lens = Vec::with_capacity(n.min(data.len()).min(1 << 20));
     let mut total = 0u64;
     for _ in 0..n {
         let rl = r.uleb128()?;
@@ -720,10 +722,11 @@ pub fn set_data_marker(data: &[u8], marker: &DataMarker) -> Result<Vec<u8>> {
     if total != m as u64 {
         bail!("二元组索引坏了");
     }
-    let score_bytes = m * match mode {
-        ScoreMode::I8 => 1,
-        ScoreMode::I16 => 2,
+    let score_width = match mode {
+        ScoreMode::I8 => 1usize,
+        ScoreMode::I16 => 2usize,
     };
+    let score_bytes = m.checked_mul(score_width).context("文件截断")?;
     if has {
         for &rl in &row_lens {
             for _ in 0..rl {
@@ -752,15 +755,26 @@ pub fn set_data_marker(data: &[u8], marker: &DataMarker) -> Result<Vec<u8>> {
         return Ok(out);
     }
 
-    let mut new_deltas = Vec::with_capacity(m * 2);
+    let mut new_deltas = Vec::with_capacity(m.min(data.len()).min(1 << 20));
     for &rl in &row_lens {
         let mut prev_old = 0u32;
         let mut prev_new = 0u32;
         for j in 0..rl {
             let delta = r.uleb128()?;
-            let old_c = if j == 0 { delta } else { prev_old + 1 + delta };
+            let old_c = if j == 0 {
+                delta
+            } else {
+                prev_old
+                    .checked_add(1)
+                    .and_then(|v| v.checked_add(delta))
+                    .context("二元组目标词编号溢出")?
+            };
             prev_old = old_c;
-            let new_c = if old_c == 0 { 0 } else { old_c + 1 };
+            let new_c = if old_c == 0 {
+                0
+            } else {
+                old_c.checked_add(1).context("二元组目标词编号溢出")?
+            };
             encode_uleb128(
                 &mut new_deltas,
                 if j == 0 { new_c } else { new_c - prev_new - 1 },

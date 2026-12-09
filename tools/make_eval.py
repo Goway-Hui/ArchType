@@ -120,22 +120,10 @@ def main():
     if args.count <= 0:
         ap.error("--count 要正整数")
 
+    import lexdata
+
     per_pinyin = defaultdict(list)  # pinyin -> [(freq, word)]
-    rows = []
-    with open(args.lexicon, encoding="utf-8") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) < 3:
-                continue
-            pinyin, word, freq = parts[0], parts[1], parts[2]
-            try:
-                freq = float(freq)
-            except ValueError:
-                continue
-            rows.append((freq, pinyin, word))
+    rows = [(freq, pinyin, word) for pinyin, word, freq in lexdata.iter_lexicon(args.lexicon)]
 
     rows.sort(key=lambda r: -r[0])
 

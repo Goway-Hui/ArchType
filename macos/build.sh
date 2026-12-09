@@ -54,7 +54,7 @@ res="$app/Contents/Resources"
 # 有现成的用 ARCHTYPE_SETTINGS_APP 指定；否则在 macOS 上用 nsh 打包一份。
 settings_app=${ARCHTYPE_SETTINGS_APP:-}
 if [[ -z "$settings_app" ]] && command -v nsh >/dev/null; then
-  (cd settings-nsh && nsh package --target macos --app-version "$VERSION" -o .nsh/out >/dev/null)
+  (cd settings-nsh && CARGO_PROFILE_RUNNER_STRIP=symbols nsh package --target macos --app-version "$VERSION" -o .nsh/out >/dev/null)
   settings_app=$(find settings-nsh/.nsh/out -maxdepth 1 -name '*.app' | head -1)
 fi
 if [[ -n "$settings_app" && -d "$settings_app" ]]; then

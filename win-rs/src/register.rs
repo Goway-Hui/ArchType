@@ -178,7 +178,7 @@ pub fn register() -> Result<(), String> {
         let dll32 = std::path::Path::new(&install).join("archtype_tsf32.dll");
         if dll32.is_file() {
             let dll32_str = dll32.to_string_lossy().to_string();
-            register_view(&dll32_str, &install, KEY_WOW64_32KEY, false)?;
+            register_view(&dll32_str, &install, KEY_WOW64_32KEY, true)?;
         }
     }
     Ok(())

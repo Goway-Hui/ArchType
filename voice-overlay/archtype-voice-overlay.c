@@ -75,6 +75,7 @@ typedef struct {
     guint tick_count;
 
     GDBusConnection *bus;
+    guint sub_id;
 } Overlay;
 
 static double clampd(double v, double lo, double hi) {
@@ -414,7 +415,6 @@ static gboolean hide_cb(gpointer data) {
 
 static void on_state(Overlay *o, guint32 state, const char *label, int level,
                      int x, int y, int w, int h, gboolean relative, double scale) {
-    (void)scale;
     o->relative = relative;
     o->last_signal_us = g_get_monotonic_time();
     if (state == ST_HIDE) {
@@ -424,11 +424,13 @@ static void on_state(Overlay *o, guint32 state, const char *label, int level,
         return;
     }
     if (w > 0 && h > 0) {
+        // !relative 时插件传物理像素坐标，而 GDK monitor geometry 是逻辑像素，按 scale 折算。
+        double k = (!relative && scale > 0.0) ? scale : 1.0;
         o->has_rect = TRUE;
-        o->rect_x = x;
-        o->rect_y = y;
-        o->rect_w = w;
-        o->rect_h = h;
+        o->rect_x = x / k;
+        o->rect_y = y / k;
+        o->rect_w = w / k;
+        o->rect_h = h / k;
     } else {
         o->has_rect = FALSE;
     }
@@ -465,6 +467,9 @@ static void on_signal(GDBusConnection *conn, const gchar *sender, const gchar *p
     (void)iface;
     (void)signal;
     Overlay *o = data;
+    if (!params || !g_variant_is_of_type(params, G_VARIANT_TYPE("(usiiiiibd)"))) {
+        return;
+    }
     guint32 state = ST_HIDE;
     const gchar *label = "";
     gint32 level = 0, x = 0, y = 0, w = 0, h = 0;
@@ -485,15 +490,26 @@ static void on_signal(GDBusConnection *conn, const gchar *sender, const gchar *p
 
 static void on_name_acquired(GDBusConnection *conn, const gchar *name, gpointer data) {
     Overlay *o = data;
+    if (o->bus && o->sub_id) {
+        g_dbus_connection_signal_unsubscribe(o->bus, o->sub_id);
+        o->sub_id = 0;
+    }
     o->bus = conn;
-    g_dbus_connection_signal_subscribe(conn, NULL, INTERFACE, "State", OBJECT_PATH, NULL,
-                                       G_DBUS_SIGNAL_FLAGS_NONE, on_signal, o, NULL);
+    o->sub_id = g_dbus_connection_signal_subscribe(
+        conn, NULL, INTERFACE, "State", OBJECT_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_signal, o,
+        NULL);
     g_print("语音浮条已就绪（%s）\n", name);
 }
 
 static void on_name_lost(GDBusConnection *conn, const gchar *name, gpointer data) {
-    (void)conn;
-    (void)data;
+    Overlay *o = data;
+    if (o && o->bus && o->sub_id) {
+        g_dbus_connection_signal_unsubscribe(o->bus, o->sub_id);
+        o->sub_id = 0;
+    }
+    if (o && conn == o->bus) {
+        o->bus = NULL;
+    }
     g_printerr("注册 %s 失败（可能已有别的浮条在跑）\n", name);
 }
 

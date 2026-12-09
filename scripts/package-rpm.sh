@@ -226,7 +226,7 @@ fi
 %changelog
 SPEC
   # 构建日期写进 changelog（rpmbuild 用它定 SOURCE_DATE_EPOCH）
-  printf '* %s ArchType <gloridust@users.noreply.github.com> - %s-1\n- 从源码自动打包\n' \
+  printf '* %s ArchType <goway-hui@users.noreply.github.com> - %s-1\n- 从源码自动打包\n' \
     "$(LC_ALL=C date -u '+%a %b %d %Y')" "$VERSION"
 } > "$work/SPECS/archtype.spec"
 

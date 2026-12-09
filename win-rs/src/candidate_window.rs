@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use archtype_shell::panel::{
     hit_test, label_for, layout, Hit, Layout, Page, TextMeasurer, LABEL_GAP, LABEL_SCALE,
@@ -46,15 +46,19 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
 };
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{
+    GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor, GetDpiForWindow,
+    GetThreadDpiAwarenessContext, DPI_AWARENESS_PER_MONITOR_AWARE, MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetSystemMetrics, KillTimer, LoadCursorW,
-    PostMessageW, RegisterClassW, SetCursor, SetTimer, SetWindowPos, ShowWindow, CS_DROPSHADOW,
-    CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_HIDE, WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics, KillTimer,
+    LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
+    CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 
 /// 候选框回传给 TSF 的鼠标动作。
@@ -91,6 +95,8 @@ struct D2dFactories {
 struct ThemeCache {
     dark: bool,
     pink: bool,
+    state_shade: Option<bool>,
+    state_mtime: Option<SystemTime>,
     checked_at: Option<Instant>,
 }
 
@@ -233,20 +239,24 @@ fn current_theme() -> (bool, bool) {
                 return (cache.dark, cache.pink);
             }
         }
-        let text = std::fs::read_to_string(crate::paths::support_dir().join("state.json"))
-            .unwrap_or_default();
-        let dark = parse_state_str(&text, "candidateShade")
-            .and_then(|v| match v {
+        let state_path = crate::paths::support_dir().join("state.json");
+        let mtime = std::fs::metadata(&state_path)
+            .and_then(|m| m.modified())
+            .ok();
+        if cache.checked_at.is_none() || mtime != cache.state_mtime {
+            let text = std::fs::read_to_string(&state_path).unwrap_or_default();
+            cache.state_shade = parse_state_str(&text, "candidateShade").and_then(|v| match v {
                 "dark" => Some(true),
                 "light" => Some(false),
                 _ => None,
-            })
-            .unwrap_or_else(windows_system_dark);
-        let pink = parse_state_str(&text, "palette") == Some("pink");
+            });
+            cache.pink = parse_state_str(&text, "palette") == Some("pink");
+            cache.state_mtime = mtime;
+        }
+        let dark = cache.state_shade.unwrap_or_else(windows_system_dark);
         cache.dark = dark;
-        cache.pink = pink;
         cache.checked_at = Some(Instant::now());
-        (dark, pink)
+        (dark, cache.pink)
     })
 }
 
@@ -309,9 +319,12 @@ fn monitor_work_and_scale(caret: RECT, fallback_hwnd: HWND) -> ((i32, i32, i32, 
             let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
             (vx, vy, vx + vw, vy + vh)
         };
+        let per_monitor = GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext())
+            == DPI_AWARENESS_PER_MONITOR_AWARE;
         let mut dpi_x = 0u32;
         let mut dpi_y = 0u32;
-        let dpi = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+        let dpi = if per_monitor
+            && GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
             && dpi_x > 0
         {
             dpi_x
@@ -415,12 +428,30 @@ pub fn hide() {
         let mut slot = slot.borrow_mut();
         slot.as_mut().map(|w| {
             w.hovered = None;
+            w.on_action = None;
+            w.tracking_mouse = false;
+            w.page = Page::default();
             w.hwnd
         })
     });
     if let Some(hwnd) = hwnd {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// 停用文本服务时销毁线程局部的候选窗与模式提示浮条，释放 HWND、D2D 目标与闭包引用。
+pub fn destroy() {
+    let win_hwnd = WINDOW.with(|slot| slot.borrow_mut().take().map(|w| w.hwnd));
+    let toast_hwnd = TOAST.with(|slot| slot.borrow_mut().take().map(|t| t.hwnd));
+    unsafe {
+        if let Some(hwnd) = win_hwnd {
+            let _ = DestroyWindow(hwnd);
+        }
+        if let Some(hwnd) = toast_hwnd {
+            let _ = KillTimer(hwnd, TIMER_TOAST_HIDE);
+            let _ = DestroyWindow(hwnd);
         }
     }
 }

@@ -28,8 +28,8 @@
     <CustomAction Id="DisableProfile" FileRef="archtype_exe" ExeCommand="--disable-profile"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>
-      <Custom Action="EnableProfileNow" After="InstallFiles"
-              Condition="NOT Installed AND NOT REMOVE AND UserSID &lt;&gt; &quot;S-1-5-18&quot;" />
+      <Custom Action="EnableProfileNow" After="WriteRegistryValues"
+              Condition="NOT (REMOVE~=&quot;ALL&quot;) AND UserSID &lt;&gt; &quot;S-1-5-18&quot;" />
       <Custom Action="DisableProfile" Before="RemoveFiles"
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND UserSID &lt;&gt; &quot;S-1-5-18&quot;" />
     </InstallExecuteSequence>
@@ -110,6 +110,8 @@
                          ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Implemented Categories\{046B8C80-1647-40F7-9B21-B93B81AABC1B}"
                          ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{364215D9-75BC-11D7-A6EF-00065B84435C}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
           </RegistryKey>
           <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}">
             <RegistryValue Name="Enable" Type="integer" Value="1" />
@@ -120,6 +122,7 @@
             <RegistryKey Key="Category\Category\{49D2F9CF-1F5E-11D7-A6D3-00065B84435C}\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Category\{CCF05DD7-4A87-11D7-A6E2-00065B84435C}\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Category\{046B8C80-1647-40F7-9B21-B93B81AABC1B}\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Category\Category\{364215D9-75BC-11D7-A6EF-00065B84435C}\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{34745C63-B2F0-4784-8B67-5E12C8701A31}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
@@ -127,6 +130,37 @@
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{49D2F9CF-1F5E-11D7-A6D3-00065B84435C}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{CCF05DD7-4A87-11D7-A6E2-00065B84435C}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{046B8C80-1647-40F7-9B21-B93B81AABC1B}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{364215D9-75BC-11D7-A6EF-00065B84435C}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="LanguageProfile\0x00000804\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}">
+              <RegistryValue Name="Description" Type="string" Value="ArchType 拼音" />
+              <RegistryValue Name="IconFile" Type="string" Value="[INSTALLDIR]archtype.ico" />
+              <RegistryValue Name="IconIndex" Type="integer" Value="0" />
+              <RegistryValue Name="Enable" Type="integer" Value="1" />
+            </RegistryKey>
+            <RegistryKey Key="LanguageProfile\0x00001004\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}">
+              <RegistryValue Name="Description" Type="string" Value="ArchType 拼音" />
+              <RegistryValue Name="IconFile" Type="string" Value="[INSTALLDIR]archtype.ico" />
+              <RegistryValue Name="IconIndex" Type="integer" Value="0" />
+              <RegistryValue Name="Enable" Type="integer" Value="1" />
+            </RegistryKey>
+            <RegistryKey Key="LanguageProfile\0x00000404\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}">
+              <RegistryValue Name="Description" Type="string" Value="ArchType 拼音" />
+              <RegistryValue Name="IconFile" Type="string" Value="[INSTALLDIR]archtype.ico" />
+              <RegistryValue Name="IconIndex" Type="integer" Value="0" />
+              <RegistryValue Name="Enable" Type="integer" Value="1" />
+            </RegistryKey>
+            <RegistryKey Key="LanguageProfile\0x00000C04\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}">
+              <RegistryValue Name="Description" Type="string" Value="ArchType 拼音" />
+              <RegistryValue Name="IconFile" Type="string" Value="[INSTALLDIR]archtype.ico" />
+              <RegistryValue Name="IconIndex" Type="integer" Value="0" />
+              <RegistryValue Name="Enable" Type="integer" Value="1" />
+            </RegistryKey>
+            <RegistryKey Key="LanguageProfile\0x00001404\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}">
+              <RegistryValue Name="Description" Type="string" Value="ArchType 拼音" />
+              <RegistryValue Name="IconFile" Type="string" Value="[INSTALLDIR]archtype.ico" />
+              <RegistryValue Name="IconIndex" Type="integer" Value="0" />
+              <RegistryValue Name="Enable" Type="integer" Value="1" />
+            </RegistryKey>
           </RegistryKey>
         </Component>
 
@@ -166,6 +200,8 @@
                          ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Implemented Categories\{046B8C80-1647-40F7-9B21-B93B81AABC1B}"
                          ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Implemented Categories\{364215D9-75BC-11D7-A6EF-00065B84435C}"
+                         ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
           </RegistryKey>
           <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\CTF\TIP\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}">
             <RegistryValue Name="Enable" Type="integer" Value="1" />
@@ -177,6 +213,7 @@
             <RegistryKey Key="Category\Category\{49D2F9CF-1F5E-11D7-A6D3-00065B84435C}\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Category\{CCF05DD7-4A87-11D7-A6E2-00065B84435C}\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Category\{046B8C80-1647-40F7-9B21-B93B81AABC1B}\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Category\Category\{364215D9-75BC-11D7-A6EF-00065B84435C}\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{34745C63-B2F0-4784-8B67-5E12C8701A31}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
@@ -184,6 +221,7 @@
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{49D2F9CF-1F5E-11D7-A6D3-00065B84435C}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{CCF05DD7-4A87-11D7-A6E2-00065B84435C}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{046B8C80-1647-40F7-9B21-B93B81AABC1B}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+            <RegistryKey Key="Category\Item\{6F2D3C1A-7B4E-4C2D-9E31-2A5B8F0C7D11}\{364215D9-75BC-11D7-A6EF-00065B84435C}" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
             <RegistryKey Key="LanguageProfile\0x00000804\{4A8B2C6D-1F3E-4A9B-8C7D-2E5F6A7B8C9D}">
               <RegistryValue Name="Description" Type="string" Value="ArchType 拼音" />
               <RegistryValue Name="IconFile" Type="string" Value="[INSTALLDIR]archtype.ico" />

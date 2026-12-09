@@ -27,7 +27,8 @@ impl ITfDisplayAttributeInfo_Impl for InputDisplayAttr_Impl {
     }
 
     fn GetDescription(&self) -> Result<BSTR> {
-        Ok(BSTR::from("ArchType 输入组合"))
+        catch_unwind(AssertUnwindSafe(|| Ok(BSTR::from("ArchType 输入组合"))))
+            .unwrap_or_else(|_| Err(E_FAIL.into()))
     }
 
     fn GetAttributeInfo(&self, pda: *mut TF_DISPLAYATTRIBUTE) -> Result<()> {
@@ -84,10 +85,13 @@ impl EnumDisplayAttr {
 
 impl IEnumTfDisplayAttributeInfo_Impl for EnumDisplayAttr_Impl {
     fn Clone(&self) -> Result<IEnumTfDisplayAttributeInfo> {
-        let cloned = EnumDisplayAttr {
-            index: Cell::new(self.this.index.get()),
-        };
-        Ok(cloned.into())
+        catch_unwind(AssertUnwindSafe(|| {
+            let cloned = EnumDisplayAttr {
+                index: Cell::new(self.this.index.get()),
+            };
+            Ok(cloned.into())
+        }))
+        .unwrap_or_else(|_| Err(E_FAIL.into()))
     }
 
     fn Next(
