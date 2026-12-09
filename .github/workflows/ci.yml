@@ -67,9 +67,13 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy --manifest-path settings-nsh/Cargo.toml --all-targets -- -D warnings
       - name: 依赖漏洞
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+        uses: taiki-e/install-action@cargo-audit
+      - name: 扫描全部 Cargo.lock 漏洞
+        run: |
+          cargo audit -f Cargo.lock
+          cargo audit -f win-rs/Cargo.lock
+          cargo audit -f macos-rs/Cargo.lock
+          cargo audit -f settings-nsh/Cargo.lock
 
   installer:
     name: 安装与更新回归

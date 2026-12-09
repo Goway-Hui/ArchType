@@ -122,8 +122,7 @@ fn mode_source() -> Option<OwnedSource> {
 pub fn register() -> bool {
     // 持有 Retained<NSURL> 直到 TISRegisterInputSource 返回，避免悬垂指针。
     let url = bundle_url();
-    let status =
-        unsafe { TISRegisterInputSource(&*url as *const NSURL as *const c_void) };
+    let status = unsafe { TISRegisterInputSource(&*url as *const NSURL as *const c_void) };
     if status == NO_ERR {
         println!("已登记 {}", NSBundle::mainBundle().bundlePath());
         true
