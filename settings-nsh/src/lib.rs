@@ -541,7 +541,9 @@ fn nnlm_model_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
             let Ok(entry) = archive.by_index(index) else {
                 continue;
             };
-            let name = entry.name().to_string();
+            let Ok(name) = entry.name().map(|n| n.into_owned()) else {
+                continue;
+            };
             if name == "nlrgpt2_nnlm.bin" || name.ends_with("/nlrgpt2_nnlm.bin") {
                 const MAX_NNLM_BYTES: u64 = 200 << 20;
                 let mut bytes = Vec::new();
@@ -1076,7 +1078,10 @@ fn unzip_voice(pack: &str, folder: &str) -> Result<(), String> {
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().replace('\\', "/");
+        let name = entry
+            .name()
+            .map_err(|error| error.to_string())?
+            .replace('\\', "/");
         let base = name.rsplit('/').next().unwrap_or("").to_string();
         if !(base.ends_with(".xnet") || base == VOICE_MODEL_DICT) {
             continue;

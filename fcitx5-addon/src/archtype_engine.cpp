@@ -2013,7 +2013,7 @@ void ArchtypeEngine::updateInputPanel(fcitx::InputContext *ic,
         if (translate) {
             fillTranslateView(ic, state, panel);
         } else if (state->associating()) {
-            fillAssociation(panel, state);
+            fillAssociation(ic, panel, state);
             state->associationShown_ = true;
         }
         ic->updatePreedit();
@@ -2069,7 +2069,8 @@ void ArchtypeEngine::updateInputPanel(fcitx::InputContext *ic,
 
 /// 上屏以后的联想：会话给的一页，照普通候选框画，上方是会话给的提示。没按 Tab 进联想行时不画光标、
 /// 不画序号（数字不选联想，照常交给应用）；进了以后光标和 1–9 照常。鼠标点了和普通候选一样走 commitCandidate。
-void ArchtypeEngine::fillAssociation(fcitx::InputPanel &panel, ArchtypeState *state) {
+void ArchtypeEngine::fillAssociation(fcitx::InputContext *ic, fcitx::InputPanel &panel,
+                                     ArchtypeState *state) {
     syncView(state);
     const ArchtypeFrame *frame = archtype_session_frame(state->session_);
     if (frame && frame->aux) {

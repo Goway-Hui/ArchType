@@ -563,7 +563,7 @@ private:
     bool syncView(ArchtypeState *state);
     void fillGridPanel(fcitx::InputContext *ic, ArchtypeState *state);
     /// 上屏以后的联想行（会话的 ARCHTYPE_PANEL_ASSOCIATION）。
-    void fillAssociation(fcitx::InputPanel &panel, ArchtypeState *state);
+    void fillAssociation(fcitx::InputContext *ic, fcitx::InputPanel &panel, ArchtypeState *state);
     std::string segmentedRemaining(ArchtypeState *state);
     /// 会话上屏以后：上屏 frame->commit、清空外壳的状态；frame->learned 时攒着存用户词库。
     void finishCommit(fcitx::InputContext *ic, ArchtypeState *state, const ArchtypeFrame *frame);
