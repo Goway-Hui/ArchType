@@ -514,17 +514,18 @@ vim.api.nvim_create_autocmd("InsertEnter", { callback = function() vim.fn.system
 0.6.1 起，设置界面用 NSH（Rust + GTK 4）重写，不再是 Python 脚本 + PyGObject。
 同一台机器（Arch Linux、niri/Wayland、x86_64）、隔离的配置目录里各启动 3 次，实测：
 
-| 指标 | NSH（Rust，新） | Python（0.6.1 之前） |
+| 指标 | NSH v0.9（Rust，最新） | Python（0.6.1 之前） |
 |---|---:|---:|
-| 窗口出现 | 232 / 232 / 319 ms | 790 / 790 / 1863 ms |
-| 内存 RSS | 216 / 217 / 283 MB | 298 / 331 / 345 MB |
-| 线程数 | 22–26 | 43 |
-| `archtype-config --export-log -` | 37 / 38 / 45 ms | 351 / 361 / 960 ms |
+| 窗口出现 | 227 / 251 / 402 ms | 790 / 790 / 1863 ms |
+| 内存 RSS | 216 / 216 / 218 MB | 298 / 331 / 345 MB |
+| 线程数 | 21 | 43 |
+| `archtype-config --export-log -` | 32 / 33 / 38 ms | 351 / 361 / 960 ms |
+| 设置二进制 / 压缩包体积 | 31.8 MB / 14.7 MB | ~300 KB（脚本） |
 
-- 启动快 2.5–8 倍：Rust 二进制直接进 GTK，没有 Python 解释器和 `gi.repository` 的模块加载。
-- 内存少 20–30%：旧版要同时驻留解释器、PyGObject 绑定和 GTK；新版只有自己的运行时加 GTK。
-- 命令行快约 10 倍：插件每次切到 ArchType 都会调一次 `archtype-config --startup`，这部分从接近 1 秒降到几十毫秒。
-- 安装包瘦身优化：v0.9.11 起通过 WTLM v2 语言模型量化、`compact-v1` 无损紧凑词库、Release LTO 与符号裁剪以及更高压缩等级，完整安装包（含原生 NSH 设置界面 + 全量词库 + 模型）已控制在约 33–38 MB。
+- 启动快 3–4.6 倍：Rust 二进制直接进 GTK 4，没有 Python 解释器和 `gi.repository` 的模块加载（热缓存约 227–251 ms）。
+- 内存更低且稳定：稳定在 216–218 MB、21 个线程，较旧版 Python（298–345 MB、43 线程）减少约 28–37%，且消除了早期 NSH 版本偶发冲高到 283 MB 的波动。
+- 命令行快约 10–25 倍：插件每次切到 ArchType 都会调一次 `archtype-config --startup`，实测耗时仅 32–38 ms。
+- 安装包瘦身优化：NSH v0.9 默认剥离符号表后，设置界面二进制从早期 65.7 MB 减半至 31.8 MB（压缩后 14.7 MB）；配合 v0.9.11 起引入的 WTLM v2 语言模型量化、`compact-v1` 无损紧凑词库与高压缩等级，完整安装包（含原生 NSH 设置界面 + 全量词库 + 模型）已控制在约 33–38 MB。
 
 设置界面不影响打字延迟：候选是 fcitx5 插件（C++）加 Rust 核心算的，新旧版本这一层没有变化。
 
