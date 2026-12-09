@@ -610,7 +610,7 @@ ARCHTYPE_VOICE_WAV=说的话.wav ARCHTYPE_VOICE_EXPECT=期望的字 scripts/addo
 | `voice/` | 语音输入：热键状态机、麦克风采集、微信离线模型推理（插件通过 `core/src/voice_ffi.rs` 调用） |
 | `voice-daemon/` | 不依赖输入法的语音守护进程（X11，实验性，没进安装包） |
 | `cli/` | `archtype-config` 命令行（诊断、自检、词库包、更新检查） |
-| `settings-nsh/` | 跨平台设置界面（Rust + NSH；Linux 用 GTK 4，macOS 打包成 .app，两端共用一份） |
+| `settings-nsh/` | 跨平台设置界面（Rust + NSH v0.9；Linux 用 GTK 4，macOS 打包成 `.app`，Windows 打包成 `.exe`，三端共用一份） |
 | `shell/` | 外壳的共用逻辑（按键、设置、引擎装载、会话驱动、统计、翻译、更新、语音），macOS 与 Windows 共用 |
 | `net/` | 下载与校验（curl + SHA256SUMS），命令行、设置界面、外壳共用 |
 | `lexicon/` | 万象词库包的下载、校验、安装与切换，命令行与 macOS 外壳共用 |

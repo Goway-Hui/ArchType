@@ -65,8 +65,7 @@ sudo apt update
 sudo apt install build-essential pkg-config cmake extra-cmake-modules git curl xz-utils \
   libasound2-dev libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev \
   fcitx5 fcitx5-frontend-all fcitx5-config-qt im-config \
-  libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libjavascriptcoregtk-6.0-dev \
-  libsoup-3.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev clang
+  libgtk-4-dev clang
 ```
 
 已有可用的 Rust 工具链可以直接使用；未安装时按 [Rust 官方说明](https://www.rust-lang.org/tools/install)安装：
@@ -81,7 +80,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- --profile m
 ```bash
 sudo pacman -Syu --needed base-devel rust cmake extra-cmake-modules pkgconf git curl xz \
   fcitx5 fcitx5-gtk fcitx5-qt fcitx5-configtool alsa-lib \
-  gtk4 libadwaita webkitgtk-6.0 gstreamer gst-plugins-base clang
+  gtk4 clang
 ```
 
 Arch 的 `fcitx5` 包已经包含头文件和 CMake 配置，不需要另找 `fcitx5-devel`。
@@ -94,8 +93,7 @@ Manjaro 在自己的仓库内完整升级后，本机编译下面的安装包。
 sudo dnf install rust cargo gcc-c++ make cmake extra-cmake-modules pkgconf-pkg-config git curl xz \
   fcitx5 fcitx5-devel alsa-lib-devel \
   fcitx5-configtool fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6 \
-  gtk4-devel libadwaita-devel webkitgtk6.0-devel javascriptcoregtk6.0-devel \
-  libsoup3-devel gstreamer1-devel gstreamer1-plugins-base-devel clang
+  gtk4-devel clang
 ```
 
 GTK 和 Qt 前端显式安装各自的版本子包，适用于禁用弱依赖的系统。
@@ -107,12 +105,11 @@ GTK 和 Qt 前端显式安装各自的版本子包，适用于禁用弱依赖的
 sudo zypper refresh
 sudo zypper install rust cargo gcc-c++ make cmake extra-cmake-modules pkgconf-pkg-config git curl xz \
   fcitx5 fcitx5-devel fcitx5-configtool fcitx5-gtk3 fcitx5-gtk4 alsa-devel \
-  gtk4-devel libadwaita-devel webkit2gtk6.0-devel libsoup-3_0-devel \
-  gstreamer-devel gstreamer-plugins-base-devel clang
+  gtk4-devel clang
 ```
 
 Qt 应用还需要与应用 Qt 版本对应的 Fcitx 前端，可用 `zypper search fcitx5-qt` 查看仓库提供的子包。
-WebKitGTK / libsoup 的 -devel 包名会随 Tumbleweed 调整；改设置界面时需要它们（`nsh` 的 Linux host 用 WebKit 画网页界面）。
+`nsh`（v0.9.0+）的 Linux host 直接使用原生 GTK 4 渲染，不再需要 WebKitGTK / libadwaita / GStreamer。
 
 ### 2. 获取源码与词库
 
@@ -165,7 +162,7 @@ Arch 为 `/usr/lib/fcitx5`，Fedora / openSUSE 为 `/usr/lib64/fcitx5`。
 输入法注册文件、简繁映射表、自检工具（`archtype-check`、`archtype-show`）、`archtype-config` 命令行和第 2 节生成的
 `dist/data` 里的词库、英文词表、语言模型、五笔码表都由 `cmake --install` 装好（装在 `/usr/share/archtype/`），
 不用再往用户目录拷文件。图形设置界面是 NSH 的独立产物：需要 `nsh` 时先
-`curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.8.1 sh`，再
+`curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.9.0 sh`，再
 `scripts/package-settings-nsh.sh "$version" dist/pkg` 打出 tar.gz，解压到 `/usr/lib/archtype/settings/`
 并装好 `archtype-settings` 启动脚本（各发行版的包脚本会自动接上）；不装图形界面时用 `fcitx5-configtool` 添加输入法。以后更新数据：重新跑第 2 节的脚本，再 `sudo cmake --install build`。
 数据放在别处时加 `-DARCHTYPE_DATA_DIR=<目录>`。

@@ -7,7 +7,7 @@ ArchType 设置界面的 NSH 重写：`App.tsx` 是界面，`src/lib.rs` 是同�
 
 | 页面 | 内容 |
 |---|---|
-| 常规 | 候选排列、每页个数、翻页键、界面主题、蓝色主题、候选字号 |
+| 常规 | 候选排列、方向键、每页个数、翻页键、界面主题、蓝白/粉白配色、候选框主题与字号 |
 | 输入 | 输入方案、双拼方案、模糊音、按错键纠正、单按 Shift、标点自动配对、词库 |
 | 表情 | 推荐 emoji、表情面板快捷键 |
 | 语音 | 语音输入、语音键、复制结果、模型下载/删除（后台线程 + 进度轮询） |
@@ -18,11 +18,19 @@ ArchType 设置界面的 NSH 重写：`App.tsx` 是界面，`src/lib.rs` 是同�
 
 ## 构建与检查
 
+需要 `nsh` **v0.9.0 及以上**（与 `Cargo.toml` 中的 `nsh-core = "0.9.0"` 保持一致）：
+
 ```sh
-nsh run                      # 开发窗口（GTK）
+curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.9.0 sh
+```
+
+```sh
+nsh run                      # 开发窗口（GTK / AppKit / Win32）
 nsh check                    # cargo check + App.tsx 类型检查
 nsh test                     # cargo test + App.test.tsx（headless）
 nsh package --target linux   # 打包：目录 + tar.gz（runner、bundle、.desktop）
+nsh package --target macos   # 打包：ArchType 设置.app
+nsh package --target windows # 打包：ArchType 设置.exe + nsh/
 ```
 
 ## Rust 侧（`src/lib.rs`）
@@ -61,7 +69,7 @@ Ubuntu 22.04、deepin 23 及更早的系统不再提供安装包与图形设置�
 ## 打包接入
 
 ```sh
-scripts/package-settings-nsh.sh 0.6.0 dist/pkg   # 产出 archtype-settings-nsh-0.6.0-linux-<arch>.tar.gz
+scripts/package-settings-nsh.sh 0.9.12 dist/pkg   # 产出 archtype-settings-nsh-0.9.12-linux-<arch>.tar.gz
 ```
 
 `scripts/package-deb.sh`、`package-rpm.sh`、`package-arch.sh` 在设置了 `ARCHTYPE_NSH_ARCHIVE=<tar.gz>` 时：
