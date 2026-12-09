@@ -1023,8 +1023,8 @@ jobs:
           cat > notes.md <<'EOF'
           ## 这一版要注意
 
-          - **修复 Windows 微信 / 终端中文标点崩溃（#19）**：非组合态直接上屏（中文标点、语音结果）改为走短生命周期组合或标准 `InsertTextAtSelection`，不再传递 `TF_IAS_NOQUERY`，彻底避免未判空宿主空指针崩溃；同步修复 Windows TSF `RefCell` 重入、选区折叠时机、32 位应用注册、`EnableProfileNow` 安装时机、混合 DPI 与 UTF-16 代理对支持。
-          - **全面加固跨平台稳定性与安全**：补齐 `compact-v1` 词库在核心与设置界面的拼音猜测，万象可选词库保持标准 3 列 TSV 兼容旧版客户端；修复 macOS IMKit 外部切模式重入与 `NSURL` 悬垂指针、全部 ObjC 入口 `catch_unwind`；加固 Linux `fcitx5` 候选词生命周期、语音浮条 HiDPI 与 GNOME 扩展定位；升级 `serde_json` 与 `zip` 修复全部 RustSec 依赖漏洞，并在 CI 全面启用 `cargo audit`。
+          - **设置界面框架升级至 NSH `v0.9.0`**：Linux / macOS / Windows 三端设置界面全面升级到最新 NSH 0.9.0，默认剥离符号表后二进制体积减半（65.7 MB → 31.8 MB、压缩包 14.7 MB）；内存更稳（216–218 MB、21 线程），大列表渲染与窗口重排性能显著提升，并修复 Linux GTK 窗口首次显示自动抢焦点到输入框的问题。
+          - **更新项目与安装文档**：全面刷新 `README.md`、`docs/INSTALL.md` 与 `settings-nsh/README.md`，补全 Windows 正式支持、蓝白/粉白双配色、NSH v0.9 纯 GTK 4 依赖与最新实测性能数据。
 
           ## 安装（Windows、macOS、Ubuntu / Debian、deepin、Arch Linux、Fedora、NixOS）
 

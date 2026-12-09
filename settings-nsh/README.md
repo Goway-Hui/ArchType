@@ -69,7 +69,7 @@ Ubuntu 22.04、deepin 23 及更早的系统不再提供安装包与图形设置�
 ## 打包接入
 
 ```sh
-scripts/package-settings-nsh.sh 0.9.12 dist/pkg   # 产出 archtype-settings-nsh-0.9.12-linux-<arch>.tar.gz
+scripts/package-settings-nsh.sh 0.9.13 dist/pkg   # 产出 archtype-settings-nsh-0.9.13-linux-<arch>.tar.gz
 ```
 
 `scripts/package-deb.sh`、`package-rpm.sh`、`package-arch.sh` 在设置了 `ARCHTYPE_NSH_ARCHIVE=<tar.gz>` 时：

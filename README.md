@@ -217,7 +217,7 @@ archtype-config --setup             # 把 ArchType 加进 fcitx5 的输入法列
 ```nix
 # flake.nix
 inputs.archtype = {
-  url = "github:Goway-Hui/ArchType/release";   # 跟正式版；想锁某一版写 github:Goway-Hui/ArchType/v0.9.12
+  url = "github:Goway-Hui/ArchType/release";   # 跟正式版；想锁某一版写 github:Goway-Hui/ArchType/v0.9.13
   inputs.nixpkgs.follows = "nixpkgs";         # 和系统用同一份 fcitx5
 };
 
