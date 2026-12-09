@@ -1023,8 +1023,8 @@ jobs:
           cat > notes.md <<'EOF'
           ## 这一版要注意
 
-          - **大幅瘦身安装包与数据体积（整体减小约 40%）**：词级语言模型 `words.lm` 升级为 WTLM v2 量化紧凑格式（`uleb128` 差分索引 + 定点量化，原始体积 36.67 MB → 14.88 MB、压缩后省约 10 MB，11 组真实排序评测与全部不变量零回归且 100% 兼容旧版 v1）；词库 `lexicon.tsv` 改用 `compact-v1` 无损紧凑文本格式（单字默认拼音省略 + 按词前缀排序，原始体积 27.45 MB → 15.33 MB、压缩后省约 3.6 MB）；同时提升 Arch / Debian / RPM / Windows / macOS 各平台压缩等级并补齐 Release LTO 与符号裁剪。
-          - **修复设置界面粉白配色即时刷新**：修正设置界面按钮、徽章、步进器、进度条与热力键帽的细粒度响应式更新，切换「蓝白 / 粉白」配色时页面内所有控件立即同步变色。
+          - **修复 Windows 微信 / 终端中文标点崩溃（#19）**：非组合态直接上屏（中文标点、语音结果）改为走短生命周期组合或标准 `InsertTextAtSelection`，不再传递 `TF_IAS_NOQUERY`，彻底避免未判空宿主空指针崩溃；同步修复 Windows TSF `RefCell` 重入、选区折叠时机、32 位应用注册、`EnableProfileNow` 安装时机、混合 DPI 与 UTF-16 代理对支持。
+          - **全面加固跨平台稳定性与安全**：补齐 `compact-v1` 词库在核心与设置界面的拼音猜测，万象可选词库保持标准 3 列 TSV 兼容旧版客户端；修复 macOS IMKit 外部切模式重入与 `NSURL` 悬垂指针、全部 ObjC 入口 `catch_unwind`；加固 Linux `fcitx5` 候选词生命周期、语音浮条 HiDPI 与 GNOME 扩展定位；升级 `serde_json` 与 `zip` 修复全部 RustSec 依赖漏洞，并在 CI 全面启用 `cargo audit`。
 
           ## 安装（Windows、macOS、Ubuntu / Debian、deepin、Arch Linux、Fedora、NixOS）
 
