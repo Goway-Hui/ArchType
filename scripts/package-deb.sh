@@ -189,7 +189,9 @@ engine)
   if [[ -x "$work/build-voice/archtype-voice-overlay" ]]; then
     install -Dm755 "$work/build-voice/archtype-voice-overlay" "$stage/usr/bin/archtype-voice-overlay"
   fi
-  # 扫描整个 $stage/usr 下的 ELF（含 /usr/lib/archtype/settings/ 里的 NSH runner），确保全部 strip 并被 dpkg-shlibdeps 收录
+  # 扫描整个 $stage/usr 下的 ELF 做 strip（含 /usr/lib/archtype/settings/ 里的 NSH runner），
+  # 但 dpkg-shlibdeps 只扫本容器内编译出的 .so 和 bin/*（NSH runner 的 GTK 4 依赖已在下方显式声明 libgtk-4-1，
+  # 容器内未装 libgtk-4-1 时扫它会让 dpkg-shlibdeps 直接退出）。
   is_elf() { [[ "$(head -c4 "$1" | od -An -c | tr -d ' ')" == '177ELF' ]]; }
   mapfile -t elfs < <(find "$stage/usr" -type f |
                       while read -r f; do is_elf "$f" && echo "$f"; done)
@@ -198,6 +200,8 @@ engine)
     exit 1
   fi
   strip --strip-unneeded "${elfs[@]}"
+  mapfile -t shlibs_elfs < <(find "$stage/usr" -type f \( -name '*.so' -o -path '*/bin/*' \) |
+                             while read -r f; do is_elf "$f" && echo "$f"; done)
 
   # 词库：雾凇拼音（GPL-3.0）+ ArchType 的词级语言模型（CC BY-SA 4.0）+ 五笔码表（rime-wubi，LGPL-3.0）
   for f in lexicon.tsv english.txt words.lm wubi86.tsv; do
@@ -244,7 +248,7 @@ EOF
   # 运行时依赖交给 dpkg-shlibdeps 从 .so 里算（libfcitx5core、libstdc++ 等）
   mkdir -p "$work/debian"
   printf 'Source: archtype\n\nPackage: archtype\nArchitecture: any\n' > "$work/debian/control"
-  shlibs=$(cd "$work" && dpkg-shlibdeps -O "${elfs[@]}" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
+  shlibs=$(cd "$work" && dpkg-shlibdeps -O "${shlibs_elfs[@]}" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
   # 设置界面（NSH：仅链接 GTK 4，不依赖 WebKitGTK / GStreamer）是硬依赖：
   # 缺了的话应用菜单里点「ArchType 设置」没反应。命令行 archtype-config 是静态的 Rust 程序，只要 fcitx5。
   depends="${shlibs:+$shlibs, }fcitx5, libgtk-4-1"
