@@ -50,7 +50,10 @@ fn type_keys(session: &mut Session, keys: &str) -> Frame {
             Key::char(c)
         };
         frame = session.key(&key);
-        let release = Key { release: true, ..key };
+        let release = Key {
+            release: true,
+            ..key
+        };
         let after = session.key(&release);
         assert!(!after.handled, "松开不该被会话处理");
         assert_eq!(after.preedit, frame.preedit, "松开改了编辑区");
@@ -72,17 +75,33 @@ fn fresh() -> Session<'static> {
 #[test]
 fn digit_is_swallowed_as_select_key_when_composing() {
     let mut session = with_engine(engine());
-    session.configure(Config { page_size: 5, emoji_suggest: false, ..Config::default() });
+    session.configure(Config {
+        page_size: 5,
+        emoji_suggest: false,
+        ..Config::default()
+    });
     type_keys(&mut session, "shi");
-    let all: Vec<String> = session.candidates().iter().map(|c| c.text.clone()).collect();
+    let all: Vec<String> = session
+        .candidates()
+        .iter()
+        .map(|c| c.text.clone())
+        .collect();
     // 按 "1"：选中第 1 个候选（"是"），数字 "1" 本身不上屏
     let frame = type_keys(&mut session, "1");
     assert!(frame.handled, "数字键被会话吃掉（handled=true）");
-    assert_eq!(frame.commit.as_deref(), Some(all[0].as_str()), "数字 1 选中第 1 个候选，数字本身不上屏");
+    assert_eq!(
+        frame.commit.as_deref(),
+        Some(all[0].as_str()),
+        "数字 1 选中第 1 个候选，数字本身不上屏"
+    );
 
     // 超出当前页的数字（"6"，一页只有 5 个）：吃掉且什么都不上屏
     let mut session2 = with_engine(engine());
-    session2.configure(Config { page_size: 5, emoji_suggest: false, ..Config::default() });
+    session2.configure(Config {
+        page_size: 5,
+        emoji_suggest: false,
+        ..Config::default()
+    });
     type_keys(&mut session2, "shi");
     let frame6 = type_keys(&mut session2, "6");
     assert!(frame6.handled, "超出页的数字也吃掉");
@@ -104,7 +123,11 @@ fn digit_passes_through_when_idle() {
 #[test]
 fn enter_passes_through_after_commit() {
     let mut session = with_engine(engine());
-    session.configure(Config { page_size: 5, emoji_suggest: false, ..Config::default() });
+    session.configure(Config {
+        page_size: 5,
+        emoji_suggest: false,
+        ..Config::default()
+    });
     type_keys(&mut session, "nihao");
     let sp = type_keys(&mut session, "<sp>");
     assert_eq!(sp.commit.as_deref(), Some("你好"), "空格上屏「你好」");
@@ -119,7 +142,11 @@ fn enter_passes_through_after_commit() {
 #[test]
 fn enter_commits_raw_letters_when_composing() {
     let mut session = with_engine(engine());
-    session.configure(Config { page_size: 5, emoji_suggest: false, ..Config::default() });
+    session.configure(Config {
+        page_size: 5,
+        emoji_suggest: false,
+        ..Config::default()
+    });
     type_keys(&mut session, "nihao");
     let cr = type_keys(&mut session, "<cr>");
     assert_eq!(cr.commit.as_deref(), Some("nihao"), "回车上屏原始字母");
@@ -130,7 +157,11 @@ fn enter_commits_raw_letters_when_composing() {
 #[test]
 fn question_mark_becomes_fullwidth_when_idle() {
     let mut session = with_engine(engine());
-    session.configure(Config { page_size: 5, emoji_suggest: false, ..Config::default() });
+    session.configure(Config {
+        page_size: 5,
+        emoji_suggest: false,
+        ..Config::default()
+    });
     type_keys(&mut session, "nihao");
     type_keys(&mut session, "<sp>"); // 上屏「你好」
     let q = type_keys(&mut session, "?");
