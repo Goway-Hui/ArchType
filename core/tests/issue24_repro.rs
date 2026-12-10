@@ -25,8 +25,7 @@ hao\t好\t8000
 
 fn engine() -> &'static Engine {
     let lexicon: Arc<dyn Lexicon> = Arc::new(MemoryLexicon::from_tsv_str(LEXICON).unwrap());
-    let mut engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
-    engine.set_max_candidates(300);
+    let engine = Engine::new(lexicon, Arc::new(BigramLm::default()));
     Box::leak(Box::new(engine))
 }
 
