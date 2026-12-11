@@ -2607,7 +2607,7 @@ mod key_routing_tests {
         ] {
             assert!(is_passthrough_vk_when_idle(vk), "VK {vk:#04x} 应直通");
         }
-        for vk in [0x41u16, 0x2C] {
+        for vk in [0x41u16, 0xBC] {
             assert!(!is_passthrough_vk_when_idle(vk), "VK {vk:#04x} 不应直通");
         }
     }
@@ -2629,6 +2629,6 @@ mod key_routing_tests {
     fn pending_backspace_and_letters_still_go_through_session() {
         assert!(pending_key_claims(0x08, Mode::Chinese, Modifiers::NONE));
         assert!(pending_key_claims(0x41, Mode::Chinese, Modifiers::NONE));
-        assert!(pending_key_claims(0x2C, Mode::Chinese, Modifiers::NONE));
+        assert!(pending_key_claims(0xBC, Mode::Chinese, Modifiers::NONE));
     }
 }
