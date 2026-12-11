@@ -3217,6 +3217,13 @@ impl<'e> Session<'e> {
         !self.pairs.is_empty() || self.undo_commit.is_some()
     }
 
+    /// 外壳把这个键原样交给应用、不再经过 [`Session::key`] 时调用：待配对和
+    /// 「退格撤销学习」的状态都作废（应用里的光标可能已经动了）。幂等。
+    pub fn discard_pending(&mut self) {
+        self.pairs.clear();
+        self.undo_commit = None;
+    }
+
     /// 全部原始输入。
     pub fn input(&self) -> &str {
         &self.input

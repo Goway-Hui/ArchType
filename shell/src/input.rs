@@ -151,6 +151,11 @@ impl Input {
         self.session.has_pending_pairs()
     }
 
+    /// 外壳把按键直接交给应用（没走 [`Input::key`]）：作废待配对与退格撤销学习。
+    pub fn discard_pending(&mut self) {
+        self.session.discard_pending();
+    }
+
     pub fn input(&self) -> &str {
         self.session.input()
     }
