@@ -859,6 +859,30 @@ fn return_commits_raw_input() {
 }
 
 #[test]
+fn discard_pending_clears_undo_and_pairs() {
+    // 上屏后紧接着的退格会撤销学习；外壳把别的键直接交给应用时，这个状态要先作废，
+    // 否则很久以后的一次退格会错误地撤销刚才学的词。
+    let (mut session, _) = default_paged();
+    type_keys(&mut session, "shi");
+    let frame = type_keys(&mut session, "<sp>");
+    assert!(frame.commit.is_some(), "空格上屏候选");
+    assert!(session.has_pending_pairs(), "上屏后应能退格撤销");
+    session.discard_pending();
+    assert!(!session.has_pending_pairs());
+
+    // 自动配对括号里也一样：外键交还宿主后，成对删的记账作废
+    let mut session = fresh();
+    session.configure(Config {
+        auto_pair_punct: true,
+        ..Config::default()
+    });
+    type_keys(&mut session, "(");
+    assert!(session.has_pending_pairs(), "括号内应算待配对");
+    session.discard_pending();
+    assert!(!session.has_pending_pairs());
+}
+
+#[test]
 fn digits_choose_on_the_page() {
     let (mut session, all) = default_paged();
     assert_eq!(

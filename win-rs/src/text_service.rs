@@ -924,9 +924,18 @@ impl KeySink {
             return false;
         }
 
-        // 自动配对括号内或刚上屏可退格撤销学习：导航/退格/回车交给 OnKeyDown 观察（多数会返回 FALSE 放行给宿主）
+        // 自动配对括号内或刚上屏可退格撤销学习：会话要记账，但不必把所有键都认领。
+        // 认领了又在 OnKeyDown 里返回 FALSE 的键，微信这类宿主会直接丢掉（issue #24：
+        // 数字打不出、上屏后第一下回车不发送）。退格要撤销学习/成对删，必须经过会话；
+        // 回车、数字、导航、英文态和 CapsLock 字母都直接交还宿主，只把待配对/撤销状态作废。
         if pending_pairs {
-            return true;
+            if pending_key_claims(vk, mode, mods) {
+                return true;
+            }
+            if let Some(input) = self.state.input.borrow_mut().as_mut() {
+                input.discard_pending();
+            }
+            return false;
         }
 
         // 英文模式下普通按键全部直接放行
@@ -2476,11 +2485,40 @@ fn is_passthrough_vk_when_idle(vk: u16) -> bool {
         | 0x10..=0x14 // SHIFT, CTRL, ALT, PAUSE, CAPITAL
         | 0x1B // ESCAPE
         | 0x20..=0x2E // SPACE, PGUP/DN, END, HOME, ARROWS, PRINT, INS, DEL
+        | 0x30..=0x39 // 主键盘数字：空闲时宿主直接上屏（组词时 active_ui 分支先截走）
+        | 0x60..=0x69 // 小键盘数字
         | 0x5B..=0x5D // LWIN, RWIN, APPS
         | 0x70..=0x87 // F1..F24
         | 0x90..=0x91 // NUMLOCK, SCROLL
         | 0xA0..=0xA5 // L/R SHIFT, CTRL, MENU
     )
+}
+
+/// 数字键（主键盘和小键盘）：空闲时宿主自己上屏，会话不处理。
+fn is_digit_vk(vk: u16) -> bool {
+    matches!(vk, 0x30..=0x39 | 0x60..=0x69)
+}
+
+/// 有「待配对 / 可撤销学习」状态时，这个键要不要认领（交给 OnKeyDown）。
+/// 只有退格（撤销学习、成对删）和非直通键（字母、标点，可能要组词或记配对）需要。
+fn pending_key_needs_session(vk: u16) -> bool {
+    if vk == virtual_key::BACK {
+        return true;
+    }
+    !(is_digit_vk(vk) || is_passthrough_vk_when_idle(vk))
+}
+
+/// 有 pending 状态时外壳是否认领这个键：英文态和 CapsLock 字母在会话里只会原样放行，
+/// 认领了反而会被宿主丢掉，所以一并交还宿主。
+fn pending_key_claims(vk: u16, mode: Mode, mods: Modifiers) -> bool {
+    if vk == virtual_key::BACK {
+        return true;
+    }
+    let caps_letter = mods.contains(Modifiers::CAPS) && (0x41..=0x5A).contains(&vk);
+    if mode == Mode::English || caps_letter {
+        return false;
+    }
+    pending_key_needs_session(vk)
 }
 
 /// 侧效应无关地检查按键是否命中配置里的 ArchType 快捷键（供 `OnTestKeyDown` 判断是否拦截）。
@@ -2554,5 +2592,43 @@ impl windows::Win32::System::Com::IClassFactory_Impl for Factory_Impl {
 
     fn LockServer(&self, _lock: BOOL) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod key_routing_tests {
+    use super::*;
+
+    #[test]
+    fn idle_digits_and_enter_pass_through() {
+        // issue #24：空闲数字和回车必须直通宿主，不能认领（认领后返回 FALSE 会被微信丢掉）。
+        for vk in [
+            0x31u16, 0x30, 0x39, 0x60, 0x69, 0x0D, 0x25, 0x08, 0x1B, 0x20,
+        ] {
+            assert!(is_passthrough_vk_when_idle(vk), "VK {vk:#04x} 应直通");
+        }
+        for vk in [0x41u16, 0x2C] {
+            assert!(!is_passthrough_vk_when_idle(vk), "VK {vk:#04x} 不应直通");
+        }
+    }
+
+    #[test]
+    fn pending_digits_enter_and_navigation_are_not_claimed() {
+        for vk in [0x31u16, 0x61, 0x0D, 0x25, 0x26, 0x1B, 0x20] {
+            assert!(
+                !pending_key_claims(vk, Mode::Chinese, Modifiers::NONE),
+                "VK {vk:#04x} 不应认领"
+            );
+        }
+        // 英文态和 CapsLock 字母在会话里只会原样放行，也不认领
+        assert!(!pending_key_claims(0x41, Mode::English, Modifiers::NONE));
+        assert!(!pending_key_claims(0x41, Mode::Chinese, Modifiers::CAPS));
+    }
+
+    #[test]
+    fn pending_backspace_and_letters_still_go_through_session() {
+        assert!(pending_key_claims(0x08, Mode::Chinese, Modifiers::NONE));
+        assert!(pending_key_claims(0x41, Mode::Chinese, Modifiers::NONE));
+        assert!(pending_key_claims(0x2C, Mode::Chinese, Modifiers::NONE));
     }
 }
